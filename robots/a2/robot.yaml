@@ -1,0 +1,120 @@
+# ============================================================================
+# Unitree A2 Platform Profile (`robots/a2/robot.yaml`)
+# Conforms to docs/architecture/ROBOT_PROFILE.md (schema_version: 1)
+# Field-calibrated overrides on PC3 belong in `robot_calibration.yaml`.
+# ============================================================================
+
+schema_version: 1
+name: a2
+display_name: Unitree A2
+
+frames:
+  map: map
+  odom: odom
+  base: base_link
+  sensor: odin1_base_link
+
+topics:
+  odom: /odin1/odometry
+  scan: /scan
+  scan_360: /scan_360
+  cmd_vel: /cmd_vel
+
+geometry:
+  # Unitree A2 standing envelope: 0.82 m (L) x 0.44 m (W) x 0.57 m (H)
+  footprint:
+    mode: polygon
+    length: 0.82
+    width: 0.44
+    margin: 0.09
+  # Rigid TF from odin1_base_link -> base_link.
+  # NOTE: robot_profile.py / bringup.launch.py currently parse x, y, z, yaw only.
+  # Override with measured values in PC3's robots/a2/robot_calibration.yaml.
+  sensor_mount:
+    parent: odin1_base_link
+    child: base_link
+    x: -0.35
+    y: 0.0
+    z: -0.25
+    yaw: 0.0
+  supports_strafe: true
+
+# Bridge launch arguments merge common -> native -> ros2 (later wins);
+# package/launch only select the launch file.
+bridge:
+  common:
+    cmd_vel_topic: /cmd_vel
+    max_linear_vel: 0.60
+    max_angular_vel: 0.50
+    cmd_vel_timeout: 0.40
+  ros2:
+    package: a2_cmd_vel_bridge
+    launch: a2_control.launch.py
+    cmd_vel_topic: /cmd_vel
+  native:
+    # "auto" scans 192.168.123.0/24 (matches br0=192.168.123.164 on PC3); override in robot_calibration.yaml if needed
+    network_interface: auto
+    control_rate: 50.0
+    deadzone: 0.02
+    min_vx: -0.30
+    max_vy: 0.30
+    stand_on_start: false
+    simulation_mode: false
+    publish_state: true
+    climb_gait_id: 5
+    default_gait_id: 3
+
+navigation:
+  # Narrow tunnel A* clearances (A2 half-width = 0.22 m + 0.10 m margin)
+  inflation_radius: 0.32
+  obstacle_cost_safe_distance: 0.55
+  obstacle_cost_weight: 4.0
+  dynamic_obstacle_cost_safe_distance: 0.35
+  dynamic_obstacle_cost_weight: 3.2
+  sliding_map_start_exempt_radius_m: 0.45
+  start_heading_penalty_weight: 4.0
+  start_heading_penalty_radius_m: 1.5
+  path_protect_initial_m: 0.25
+  line_of_sight_safe_distance: 0.25
+  smoothing_iterations: 40
+  smoothing_max_deviation_m: 0.30
+  goal_relocate_enable: true
+  goal_relocate_clearance_m: 0.55
+  goal_relocate_max_radius_m: 3.5
+  # pc_to_scan Z-slice in odin1_base_link frame:
+  # Keep lower bound >= 0.15-0.25 m above floor to reject slope ground returns;
+  # upper bound covers A2 + reserved Phase 2 dual-spectrum gimbal (~1.1 m total height).
+  min_height: -0.30
+  max_height: 0.60
+  range_min: 0.05
+  local_planner: neupan
+  navigation_mode: replan_periodic
+  periodic_replan_sec: 2.0
+
+mission:
+  enable_alignment: true
+  angular_tolerance: 0.1745
+  route_segment_enable: true
+  route_segment_length_m: 10.0
+  route_segment_overlap_m: 3.0
+
+global_planner:
+  backend: map_planner
+  backends:
+    map_planner:
+      plan_service: /map_planner/plan
+
+local_planner:
+  backend: neupan
+  backends:
+    neupan:
+      interface:
+        mode: action
+        path_topic: /initial_path
+        scan_topic: /scan_360
+        odom_topic: /odin1/odometry
+        cmd_vel_topic: /cmd_vel
+        nav_path_action: /neupan/nav_path
+        stop_topic: /neupan/stop
+      config: neupan/config.yaml
+      planner: neupan/planner.yaml

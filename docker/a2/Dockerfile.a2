@@ -1,0 +1,152 @@
+# =============================================================================
+# Odin Navigation Stack 2 — Unitree A2 (ROS 2 Jazzy, multi-arch: arm64 / amd64)
+#
+# Provides a consistent ROS 2 Jazzy runtime for:
+#   1) Local x86_64 development, SIMULATION_MODE tests, and rosbag replay
+#   2) Onboard deployment on Unitree A2 PC3 (ARM64 Cortex-A78AE, L4T R36.5.0)
+#
+# Build natively on PC3 (arm64) via docker compose (uses local ../unitree_sdk2):
+#   docker compose -f docker/a2/docker-compose.a2.yml build
+# Standalone docker build with local SDK context:
+#   docker build --build-context unitree_sdk2_src=../unitree_sdk2 -f docker/a2/Dockerfile.a2 -t ons2-a2:jazzy-arm64 .
+# Standalone docker build cloning unitree_sdk2 from GitHub:
+#   docker build --build-arg SDK_SOURCE=git -f docker/a2/Dockerfile.a2 -t ons2-a2:jazzy-arm64 .
+# =============================================================================
+
+ARG BASE_IMAGE=ros:jazzy-ros-base-noble
+ARG SDK_SOURCE=local
+
+FROM scratch AS unitree_sdk2_src
+
+FROM ${BASE_IMAGE} AS base
+
+ARG USE_CN_MIRROR=true
+ARG UNITREE_SDK2_REPO=https://github.com/unitreerobotics/unitree_sdk2.git
+ARG UNITREE_SDK2_REF=main
+ARG UNITREE_SDK2_PREFIX=/opt/unitree_robotics
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    ROS_DISTRO=jazzy \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    UNITREE_SDK2_ROOT=${UNITREE_SDK2_PREFIX}
+
+# 1. Optional Tsinghua apt/pip mirror configuration for mainland China builds
+#    Covers both x86_64 (archive/security.ubuntu.com) and arm64 (ports.ubuntu.com)
+#    plus packages.ros.org, using HTTP first before ca-certificates is installed.
+RUN if [ "${USE_CN_MIRROR}" = "true" ]; then \
+      for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do \
+        [ -f "$f" ] || continue; \
+        sed -i 's|https\?://archive\.ubuntu\.com/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ubuntu|g; \
+                s|https\?://security\.ubuntu\.com/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ubuntu|g; \
+                s|https\?://ports\.ubuntu\.com/ubuntu-ports|http://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports|g; \
+                s|https\?://packages\.ros\.org/ros2/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu|g; \
+                s|Types: deb deb-src|Types: deb|g; \
+                /^deb-src /d' "$f"; \
+      done; \
+      mkdir -p /root/.pip && \
+      printf "[global]\nindex-url = https://pypi.tuna.tsinghua.edu.cn/simple\ntrusted-host = pypi.tuna.tsinghua.edu.cn\n" > /root/.pip/pip.conf; \
+    fi
+
+# 2. System tools, SDK build dependencies, and ROS 2 Jazzy packages
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        cmake \
+        git \
+        wget \
+        curl \
+        ca-certificates \
+        tmux \
+        rsync \
+        iproute2 \
+        iputils-ping \
+        usbutils \
+        libusb-1.0-0-dev \
+        libssl-dev \
+        libpcl-dev \
+        libeigen3-dev \
+        libopencv-dev \
+        libyaml-cpp-dev \
+        libboost-all-dev \
+        libfmt-dev \
+        python3-pip \
+        python3-pytest \
+        python3-setuptools \
+        python3-tk \
+        python3-colorama \
+        python3-numpy \
+        python3-scipy \
+        python3-opencv \
+        python3-requests \
+        python3-yaml \
+        ros-${ROS_DISTRO}-tf2-ros \
+        ros-${ROS_DISTRO}-tf2-geometry-msgs \
+        ros-${ROS_DISTRO}-tf2-eigen \
+        ros-${ROS_DISTRO}-pcl-ros \
+        ros-${ROS_DISTRO}-pcl-conversions \
+        ros-${ROS_DISTRO}-cv-bridge \
+        ros-${ROS_DISTRO}-image-transport \
+        ros-${ROS_DISTRO}-pointcloud-to-laserscan \
+        ros-${ROS_DISTRO}-rosbridge-server \
+        ros-${ROS_DISTRO}-foxglove-bridge \
+        ros-${ROS_DISTRO}-nav-msgs \
+        ros-${ROS_DISTRO}-sensor-msgs \
+        ros-${ROS_DISTRO}-geometry-msgs \
+        ros-${ROS_DISTRO}-std-msgs \
+        ros-${ROS_DISTRO}-std-srvs \
+        ros-${ROS_DISTRO}-visualization-msgs \
+        ros-${ROS_DISTRO}-message-filters \
+        ros-${ROS_DISTRO}-nav2-map-server \
+        ros-${ROS_DISTRO}-ament-index-cpp \
+        ros-${ROS_DISTRO}-ament-cmake-gtest \
+        ros-${ROS_DISTRO}-ament-cmake-pytest \
+        ros-${ROS_DISTRO}-rosidl-default-generators \
+        ros-${ROS_DISTRO}-rosidl-default-runtime \
+    && rm -rf /var/lib/apt/lists/*
+
+# 3. NeuPAN Python dependencies (keep numpy<2 / scipy<1.13 / setuptools<70 ABI-compatible with apt ROS 2)
+RUN PIP_EXTRA_IDX="https://pypi.org/simple"; \
+    if [ "${USE_CN_MIRROR}" = "true" ]; then PIP_EXTRA_IDX="https://pypi.tuna.tsinghua.edu.cn/simple"; fi; \
+    pip3 install --no-cache-dir --break-system-packages \
+        "numpy<2" "scipy<1.13" "setuptools<70" \
+        "cvxpy>=1.5,<1.7" "cvxpylayers<1.0" \
+        ecos matplotlib rich scikit-learn loguru "gctl==1.2" && \
+    pip3 install --no-cache-dir --break-system-packages \
+        "numpy<2" "setuptools<70" torch --index-url https://download.pytorch.org/whl/cpu \
+        --extra-index-url "${PIP_EXTRA_IDX}"
+
+# 4. Install unitree_sdk2 into an isolated prefix (/opt/unitree_robotics).
+#    Do NOT export /opt/unitree_robotics/lib into global LD_LIBRARY_PATH so
+#    libddsc.so remains isolated to a2_cmd_vel_bridge via target RPATH.
+FROM base AS final_git
+ARG UNITREE_SDK2_REPO=https://github.com/unitreerobotics/unitree_sdk2.git
+ARG UNITREE_SDK2_REF=main
+ARG UNITREE_SDK2_PREFIX=/opt/unitree_robotics
+RUN git clone --depth 1 --branch "${UNITREE_SDK2_REF}" "${UNITREE_SDK2_REPO}" /tmp/unitree_sdk2 && \
+    cmake -S /tmp/unitree_sdk2 -B /tmp/unitree_sdk2/build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_EXAMPLES=OFF \
+        -DCMAKE_INSTALL_PREFIX="${UNITREE_SDK2_PREFIX}" && \
+    cmake --build /tmp/unitree_sdk2/build -j"$(nproc)" && \
+    cmake --install /tmp/unitree_sdk2/build && \
+    rm -rf /tmp/unitree_sdk2
+
+FROM base AS final_local
+ARG UNITREE_SDK2_PREFIX=/opt/unitree_robotics
+COPY --from=unitree_sdk2_src . /tmp/unitree_sdk2
+RUN test -f /tmp/unitree_sdk2/CMakeLists.txt || { \
+      echo "ERROR: unitree_sdk2_src context missing; pass --build-context unitree_sdk2_src=../unitree_sdk2 or --build-arg SDK_SOURCE=git" >&2; \
+      exit 1; \
+    } && \
+    rm -rf /tmp/unitree_sdk2/build && \
+    cmake -S /tmp/unitree_sdk2 -B /tmp/unitree_sdk2/build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_EXAMPLES=OFF \
+        -DCMAKE_INSTALL_PREFIX="${UNITREE_SDK2_PREFIX}" && \
+    cmake --build /tmp/unitree_sdk2/build -j"$(nproc)" && \
+    cmake --install /tmp/unitree_sdk2/build && \
+    rm -rf /tmp/unitree_sdk2
+
+FROM final_${SDK_SOURCE} AS final
+WORKDIR /ws/Odin-Nav-Stack2
+CMD ["tail", "-f", "/dev/null"]

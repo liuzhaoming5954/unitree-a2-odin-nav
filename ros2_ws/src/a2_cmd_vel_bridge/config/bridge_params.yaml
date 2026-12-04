@@ -1,0 +1,17 @@
+# Standalone defaults matching robots/a2/robot.yaml when launching manually.
+a2_cmd_vel_bridge:
+  ros__parameters:
+    cmd_vel_topic: "/cmd_vel"
+    max_linear_vel: 0.60
+    min_vx: -0.30
+    max_vy: 0.30
+    max_angular_vel: 0.50
+    cmd_vel_timeout: 0.40
+    control_rate: 50.0
+    deadzone: 0.02
+    network_interface: "auto"
+    stand_on_start: false
+    simulation_mode: false
+    publish_state: true
+    climb_gait_id: 5
+    default_gait_id: 3

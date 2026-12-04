@@ -1,0 +1,50 @@
+# Unitree A2 NeuPAN planner configuration (analytical DUNE mode).
+# Standing envelope: 0.82 m x 0.44 m; planning safety envelope: 1.00 m x 0.62 m.
+
+receding: 10
+step_time: 0.2
+ref_speed: 0.45
+device: 'cpu'
+time_print: False
+collision_threshold: 0.03
+
+robot:
+  kinematics: 'diff'
+  max_speed: [0.60, 0.50]
+  max_acce: [0.60, 0.80]
+  length: 1.00
+  width: 0.62
+
+ipath:
+  interval: 0.20
+  waypoints: []
+  curve_style: 'line'
+  min_radius: 0.2
+  loop: False
+  arrive_threshold: 0.35
+  close_threshold: 0.1
+  ind_range: 30
+  arrive_index_threshold: 1
+
+pan:
+  iter_num: 2
+  dune_max_num: 50
+  nrmp_max_num: 10
+  iter_threshold: 0.1
+  dune_checkpoint: 'example/dune_train/model/sw01/model_5000.pth'
+  dune_use_analytic: true
+
+adjust:
+  solver: 'SCS'
+  q_s: 0.80
+  q_theta: 1.20
+  p_u: 1.0
+  p_w: 0.70
+  p_dw: 0.45
+  eta: 7.5
+  ro_obs: 400
+  d_max: 0.20
+  d_min: 0.05
+  bk: 0.4
+  nrmp_inference_only: true
+  nrmp_warm_start: true

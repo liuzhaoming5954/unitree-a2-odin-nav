@@ -1,0 +1,30 @@
+services:
+  ons2_a2:
+    build:
+      context: ../..
+      dockerfile: docker/a2/Dockerfile.a2
+      args:
+        BASE_IMAGE: ${A2_BASE_IMAGE:-ros:jazzy-ros-base-noble}
+        SDK_SOURCE: ${A2_SDK_SOURCE:-local}
+      additional_contexts:
+        unitree_sdk2_src: ../../../unitree_sdk2
+    # PC3 defaults to arm64; on x86_64 dev host set A2_IMAGE_ARCH=amd64
+    image: ons2-a2:jazzy-${A2_IMAGE_ARCH:-arm64}
+    container_name: ons2_a2_runtime
+    network_mode: host
+    privileged: true
+    ipc: host
+    init: true
+    restart: unless-stopped
+    environment:
+      - ROS_DOMAIN_ID=98
+      - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+      - ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+      - UNITREE_SDK2_ROOT=/opt/unitree_robotics
+      - PYTHONPATH=/ws/Odin-Nav-Stack2/scripts/lib:/ws/Odin-Nav-Stack2/NeuPAN:/ws/Odin-Nav-Stack2
+      # 铁律：严禁全局设置 CYCLONEDDS_URI，避免与 a2_cmd_vel_bridge 内的 unitree_sdk2 冲突
+    volumes:
+      - ../../:/ws/Odin-Nav-Stack2
+      - /dev/bus/usb:/dev/bus/usb
+    working_dir: /ws/Odin-Nav-Stack2
+    command: tail -f /dev/null

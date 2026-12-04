@@ -1,0 +1,23 @@
+# ============================================================================
+# Copy this template on A2 PC3 to `robots/a2/robot_calibration.yaml`:
+#   cp robots/a2/robot_calibration.yaml.example robots/a2/robot_calibration.yaml
+#
+# `scripts/deploy_to_a2.sh` excludes `robot_calibration.yaml`, so field
+# measurements and PC3-specific NIC settings are preserved across deployments.
+# ============================================================================
+
+geometry:
+  sensor_mount:
+    # Measured transform from odin1_base_link -> base_link [meters, radians]
+    x: -0.35
+    y: 0.0
+    z: -0.25
+    yaw: 0.0
+
+bridge:
+  native:
+    # Check PC3 192.168.123.164 interface name via `ip -br a` (usually br0; "auto" detects it)
+    network_interface: auto
+    # Verify on real A2 via unitree_sdk2 a2_sport_client before enabling climb toggle
+    climb_gait_id: 5
+    default_gait_id: 3
