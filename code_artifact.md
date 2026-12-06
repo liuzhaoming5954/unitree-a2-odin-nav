@@ -1,0 +1,365 @@
+# 管廊巡检机器人软件系统详细设计文档
+
+**适用硬件**：宇树 A2（Unitree A2，含 PC1 运控单元 + PC3 算力开发单元） + 留形 ODIN1（机载导航，USB 3.0 接入 PC3） + 留形 Q9000（前期离线测绘）  
+**基础框架**：`ManifoldTechLtd/Odin-Nav-Stack2`（ONS2） + `unitreerobotics/unitree_sdk2`  
+**应用场景**：1 km 地下综合管廊（含上下斜坡、窄通道、弱网环境）  
+**开发与部署模式**：本机（`x86_64`）开发与离线回放验证 → 部署至 A2 PC3（ARM64 8 核 Cortex‑A78AE，Jetson L4T `R36.5.0`）容器化全机载自主运行  
+**文档版本**：v1.5（固化可多机复制基线：新增 `deploy_to_a2.sh` 一键初始化 `--setup-host` / `--bootstrap` / `--push-map`、Compose `init: true` 进程回收、`ons2_a2.sh` `--no-rgb` / `--with-rgb` 流控开关与带锁紧螺丝 USB 3.0 线缆硬件规范）
+
+---
+
+## 1. 系统边界与阶段规划
+
+### 1.1 本期开发范围（Phase 1：自主行走闭环）
+1. 搭建多架构（本机 `x86_64` / PC3 `arm64`）ROS 2 Jazzy 容器化环境，落实 **ROS 2 FastDDS 本机发现隔离 + `unitree_sdk2` CycloneDDS 专口直连 PC1** 的双栈正交通信架构。
+2. 在 PC3 宿主机配置 ODIN1 USB 权限与容器透传，接入 `ros2_ws/src/odin_ros_driver`（ARM64 链接 `liblydHostApi_arm.a`），以标准 `/odin1/*` 话题输出建图与重定位数据流。
+3. 在 `ros2_ws/src/` 下开发 `a2_cmd_vel_bridge`（参考 `sw01_ros_control` 架构），对接 `unitree::robot::a2::SportClient` 高层运动控制接口，实现看门狗、急停、限幅与仿真隔离。
+4. 新增 `robots/a2/` 专属平台档案（按 `robots/_template/robot.yaml` 与 `robots/sw01/` 规范），通过 ONS2 现有 `ons2_bringup/launch/bringup.launch.py` 与 `scripts/ons2_a2.sh` 接入；完成机身包络、`odin1_base_link -> base_link` 外参、窄道防死锁与斜坡高度切片适配。
+5. 在 `ros2_ws/src/` 下开发 `inspection_hook` 占位节点，订阅 `mission_manager`（`/waypoint_manager/status` 与 `/waypoint_manager/mission_feedback`）的 `DWELLING` 状态触发巡检逻辑，为后期载荷预留标准控制路径。
+
+### 1.2 后期扩展范围（Phase 2：巡检载荷接入，本期仅预留接口）
+- 双光谱云台（可见光 + 红外热成像）预置位控制与抓拍。
+- 多合一气体检测仪串口/CAN 数据采集与阈值告警。
+- 断网本地缓存（SQLite/JSON）与回网自动同步。
+
+---
+
+## 2. 运行环境、双机架构与网络拓扑
+
+### 2.1 软件栈与 DDS 正交双栈隔离（依据 PC3 实测信息与源码修订）
+- **机载部署目标（PC3）**：主机名 `tegra-ubuntu`，**ARM64（`aarch64`）8 核 Cortex‑A78AE**（最高 `1.984 GHz`）、内存 ~`15 GiB`（另有 `7.6 GiB` ZRAM）、`2 TB` NVMe SSD（可用 ~`1.8 TiB`）；内核 `5.15.185-tegra`，**Jetson Linux L4T `R36.5.0`**，宿主机 Python `3.10.12` 且 `/opt/ros` 未安装 ROS；登录用户 `unitree`，维护 Wi‑Fi `192.168.1.4/24`，机内网桥 `br0` 为 `192.168.123.164/24`。
+- **本地开发主机**：`x86_64` 架构主机（Ubuntu 24.04 + ROS 2 Jazzy 或 Docker），用于编码、`SIMULATION_MODE` 单测与 rosbag 离线回放验证。
+- **ROS 版本与异构容器运行时**：由于 PC3 宿主机为 L4T `R36.5.0` 且无原生 ROS，本机与 PC3 **统一使用 Docker 运行 ROS 2 Jazzy**（启用 `network_mode: host`、`privileged: true`、`ipc: host` 及 `/dev/bus/usb` 透传）。因本机（`amd64`）与 PC3（`arm64`）异构，**禁止直接将本机 `amd64` 镜像导入 PC3**，应在 PC3 上本地构建 `ons2-a2:jazzy-arm64`（或在本机通过 `docker buildx --platform linux/arm64` 交叉构建后导入）。
+- **DDS 双栈正交隔离（关键约束）**：
+  - 实查 `unitree_sdk2/cmake/unitree_sdk2Targets.cmake` 确认：`unitree_sdk2` 静态库强制链接自身 `thirdparty/lib/<arch>/libddsc.so` 与 `libddscxx.so`（PC3 使用 `aarch64` 目录）。而 ONS2 ROS 2 栈原生基于 **FastDDS（`rmw_fastrtps_cpp`）**，并在 `bringup.launch.py` 与 `web_console/run.py` 自动加载大点云传输配置 `odin_cloud_filter_fastdds.xml`。
+  - **禁止在 ROS 2 侧开启 `rmw_cyclonedds_cpp` 或设置全局 `CYCLONEDDS_URI`**：否则 `a2_cmd_vel_bridge` 进程会同时加载 ROS 2 与 `unitree_sdk2` 两套 `libddsc.so` 引发符号/ABI 冲突，且会干扰宇树 SDK 的网卡绑定。
+  - **正确划分**：
+    1. **ROS 2 内部栈**：使用默认 `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`，`ROS_DOMAIN_ID=98`（与 ONS2 `ons2_lib.sh` 默认值一致），并设置 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`，将点云/图像等全部 ROS 2 内部流量锁在 PC3 回环 `lo`，**不向 `br0` 或 Wi‑Fi 广播**。
+    2. **`unitree_sdk2` 运控栈**：仅在 `a2_cmd_vel_bridge` 内部通过 `ChannelFactory::Instance()->Init(0, network_interface)` 使用自带 CycloneDDS Domain `0`，绑定 PC3 连接 PC1（`192.168.123.161`）的 **`br0`（`192.168.123.164`）** 网桥。
+
+### 2.2 宇树 A2 硬件与网络接口分配
+| 设备 / 接口 | IP / 物理连接 | 通信协议 / 作用 |
+|---|---|---|
+| **A2 PC1（运控单元）** | `192.168.123.161`（内部网段） | 底层实时运动控制核心，官方锁定不可 SSH 登录 |
+| **PC3 机内网桥 `br0`** | `192.168.123.164/24` | 连接 PC1 所在 `192.168.123.0/24` 内部网段，**专供 `a2_cmd_vel_bridge` 的 `unitree_sdk2`（Domain 0）使用**（`network_interface: auto` 自动识别） |
+| **PC3 维护 Wi‑Fi** | `192.168.1.4/24` | 本机 SSH 登录、`rsync` 代码部署与 Web（`:18090`）/ Rosbridge（`:9090`）/ Foxglove（`:8765`）调试；**进入管廊断网后由 PC3 全机载独立闭环** |
+| **PC3 USB 3.0** | 直连留形 ODIN1 模组 | 点云、里程计、RGB 数据；供电独立接 A2 12V/24V 电源口；宿主机安装 udev 规则（常见 VID/PID `2207:0019`）并透传 `/dev/bus/usb` 至容器 |
+
+### 2.3 数据流与运行边界架构
+```text
+┌────────────────────────────── 宇树 A2 PC3 (tegra-ubuntu, ARM64 L4T R36.5.0) ───────────────────────────────┐
+│                                                                                                             │
+│  [ODIN1 模组] ──(USB 3.0 + udev 透传)──► Docker 容器 (ROS 2 Jazzy arm64, FastDDS, DOMAIN=98, LOCALHOST)    │
+│                                          ├── odin_ros_driver (odin1_ros2.launch.py)                         │
+│                                          │     ├── /odin1/odometry, /odin1/cloud_slam, /odin1/image/...     │
+│                                          │     └── /tf (odom -> map [重定位], odom -> imu)                  │
+│                                          ▼                                                                  │
+│                           [ons2_bringup: odin_cloud_temporal_filter -> pc_to_scan -> sliding_map]           │
+│                                          │ (/scan_360, /sliding_map, /map)                                  │
+│                                          ▼                                                                  │
+│                           [map_planner (A*) + neupan_ros (MPC/DUNE) + mission_manager + atomic_move]        │
+│                              ├── /cmd_vel ──────────────────────► [a2_cmd_vel_bridge]                       │
+│                              │                                       │ (unitree::robot::a2::SportClient,    │
+│                              │                                       │  内置 CycloneDDS Domain 0)          │
+│                              │                                       ▼                                      │
+│                              │                               PC3 网桥 br0 (192.168.123.164) ──► [PC1 .161]  │
+│                              └── /waypoint_manager/status (DWELLING) ──► [inspection_hook]                  │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+        ▲                                                                   │
+        │ SSH / rsync 部署 (unitree@192.168.1.4)                            │ Web (:18090) / Foxglove (:8765)
+        │                                                                   ▼
+   [本机开发端 (x86_64): 本地 Jazzy / Docker 编码 + SIMULATION_MODE 测试 + rosbag 离线回放]
+```
+
+---
+
+## 3. 坐标系与 TF 树规范（依据 `host_sdk_sample.h` 与 `bringup.launch.py` 核对）
+
+严格遵循 ONS2 与 ROS 右手系（X 向前，Y 向左，Z 向上），**注意传感器节点与方向定义**：
+
+```text
+map
+ └── odom                      # 由 odin_ros_driver 发布重定位变换 (odom -> map) 及里程计 (odom -> imu)
+      └── imu                  # ODIN1 内部 IMU 原点
+           └── odin1_base_link # ons2_bringup 发布静态 TF (imu -> odin1_base_link, 零偏移)
+                ├── odin1_lidar_link
+                │    └── odin1_camera_link
+                └── base_link  # ons2_bringup 根据 robot.yaml geometry.sensor_mount 发布
+                     ├── gimbal_link # [Phase 2 预留] 双光谱云台安装位置
+                     └── gas_link    # [Phase 2 预留] 气体检测仪安装位置
+```
+
+- **外参约定方向**：在 `robots/a2/robot.yaml` 的 `geometry.sensor_mount` 中，`parent: odin1_base_link`、`child: base_link`（即 `base_link` 在 `odin1_base_link` 下的位置；例如 ODIN1 装在机身中心前上方 `0.35 m` 处，则 `x: -0.35`）。实测标定值置于 `robots/a2/robot_calibration.yaml`（或在部署时作为独立覆盖），防止被本机开发同步覆盖。
+- **⚠️ 下倾安装与 `pitch` 支持提示**：实查 `scripts/lib/robot_profile.py`（`sensor_mount_config`）与 `ons2_bringup/launch/bringup.launch.py`（`_include_profile_nodes`），目前 `geometry.sensor_mount` **仅解析 `x, y, z, yaw`，不支持 `roll, pitch`**。若 A2 上 ODIN1 采用 `5°–10°` 下倾安装：
+  1. 需先在 PC3 实测确认 ODIN1 输出的 `odom -> imu` / `/odin1/cloud_slam` 是否已通过内部 IMU 按重力水平对齐；
+  2. 若点云随安装倾角倾斜导致平面地面切入 `/scan`，需在 `robot_profile.py` 与 `bringup.launch.py` 扩展 `pitch` 旋转支持，或改用水平安装配合 `navigation.min_height` 过滤地面回波。
+
+---
+
+## 4. 代码目录结构与部署边界
+
+基于 `Odin-Nav-Stack2` 实际仓库布局（`ros2_ws/` 为 ROS 2 Jazzy 工作区，`robots/` 存放各机型档案，`scripts/` 存放启动与辅助库），不修改原有 `robots/go2/` 与 `robots/sw01/`，按以下结构扩展：
+
+```text
+Odin-Nav-Stack2/
+├── docker/
+│   └── a2/
+│       ├── Dockerfile.a2                # 基于 ROS 2 Jazzy (arm64/amd64)，预装 ONS2 依赖（含 libssl-dev）与 unitree_sdk2
+│       └── docker-compose.a2.yml        # host 网络、USB 透传、固定挂载路径与 FastDDS 隔离环境变量
+├── scripts/
+│   ├── ons2_a2.sh                       # A2 整栈一键启动脚本（参考 ons2_sw01.sh，复用 ons2_lib.sh）
+│   ├── ons2_a2_stop.sh                  # A2 整栈停止脚本（参考 ons2_sw01_stop.sh）
+│   ├── deploy_to_a2.sh                  # 本机一键 rsync 同步至 PC3（默认 unitree@192.168.1.4，支持 --build / --build-all）
+│   ├── install_odin_udev.sh             # PC3 宿主机安装 ODIN1 USB udev（权限/禁挂起）、usbfs_memory_mb 持久化与 5000M 校验脚本
+│   └── verify_a2.sh                     # 一键门禁脚手架（只读区/红线静态检查 + 双模式构建单测 + Launch 契约校验）
+├── robots/
+│   └── a2/                              # 宇树 A2 专属档案（遵循 ROBOT_PROFILE.md schema）
+│       ├── .gitignore                   # 忽略现场独占 robot_calibration.yaml 与合并文件 .robot_effective.yaml
+│       ├── robot.yaml                   # 尺寸、默认外参、bridge.ros2 参数、高度切片与规划器配置
+│       ├── robot_calibration.yaml.example # PC3 现场标定覆写模板（复制为 robot_calibration.yaml，同步时跳过）
+│       └── neupan/
+│           ├── config.yaml              # NeuPAN ROS 适配参数（参考 robots/sw01/neupan/config.yaml）
+│           └── planner.yaml             # NeuPAN MPC 与解析 DUNE 外形（参考 robots/sw01/neupan/planner.yaml）
+└── ros2_ws/
+    └── src/
+        ├── odin_ros_driver/             # 已有子模块（发布 /odin1/* 话题与 odom->imu/map TF）
+        ├── a2_cmd_vel_bridge/           # [C++] /cmd_vel -> unitree_sdk2 (A2 SportClient) 桥接包
+        │   ├── CMakeLists.txt
+        │   ├── package.xml
+        │   ├── config/
+        │   │   └── bridge_params.yaml   # 手动单节点启动默认参数（与 robot.yaml 保持一致）
+        │   ├── launch/
+        │   │   └── a2_control.launch.py # 接收 robot_profile.py 注入的桥接标量参数（参考 sw01_control.launch.py）
+        │   ├── include/a2_cmd_vel_bridge/
+        │   │   ├── chassis_sdk.hpp      # 抽象底盘接口（便于 GTest Mock 与 SIMULATION_MODE）
+        │   │   └── a2_bridge.hpp        # 核心状态机、看门狗、急停与限幅逻辑
+        │   ├── src/
+        │   │   ├── sim_chassis_sdk.cpp  # 纯仿真后端（零 SDK/DDS 依赖，支持 runtime simulation_mode）
+        │   │   ├── unitree_a2_sdk.cpp   # unitree::robot::a2::SportClient 封装（编译时可由 -DSIMULATION_MODE=ON 隔离）
+        │   │   ├── a2_bridge.cpp
+        │   │   └── a2_cmd_vel_bridge_main.cpp
+        │   └── test/
+        │       ├── fake_chassis_sdk.hpp
+        │       ├── test_a2_bridge.cpp   # 本机无真机可执行的 GTest 单元测试
+        │       └── test_a2_control_launch.py # Launch 强类型参数与 robot.yaml 对齐校验
+        └── inspection_hook/             # [Python] 巡检业务钩子占位包
+            ├── package.xml
+            ├── setup.py
+            ├── setup.cfg
+            ├── resource/inspection_hook
+            ├── inspection_hook/
+            │   ├── __init__.py
+            │   ├── inspection_logic.py  # 纯状态追踪与 DWELLING 访问去重（支持 PAUSED -> DWELLING 不重触发）
+            │   └── mock_inspection_node.py
+            └── test/
+                └── test_inspection_hook.py
+```
+
+---
+
+## 5. 核心模块详细设计
+
+### 5.1 `a2_cmd_vel_bridge`（C++ 运动控制桥接节点）
+
+#### 1. `unitree_sdk2` A2 真实接口对齐（依据 `unitree_sdk2/include/unitree/robot/a2/sport/`）
+- **头文件与客户端**：`#include <unitree/robot/a2/sport/sport_client.hpp>`，实例化 `unitree::robot::a2::SportClient`。
+- **关键方法**：`BalanceStand()`、`StandUp()`、`StandDown()`、`RecoveryStand()`、`Damp()`、`Move(float vx, float vy, float vyaw)`、`StopMove()`、`SwitchGait(int gait_type)`、`GetState(std::map<std::string, std::string>&)`。（注：A2 `SportClient` **没有** Go2 的 `FreeWalk()`、`FreeAvoid()`、`ClassicWalk()`。）
+- **状态反馈话题**：A2 高层状态 DDS 话题为 **`"rt/lf/sportmodestate"`**（消息类型为 `unitree_go::msg::dds_::SportModeState_`，比 Go2 的 `"rt/sportmodestate"` 多 `/lf/` 前缀）。
+- **DDS 网卡解析**：参考 `ros_ws/src/unitree_control/src/unitree_vel_controller.cpp`，支持参数显式指定 `network_interface`（推荐），或在设为 `"auto"` 时自动扫描 `192.168.123.0/24` 网段对应的网卡后调用 `ChannelFactory::Instance()->Init(0, iface)`。
+
+#### 2. ROS 2 接口与参数注入规范
+为兼容 ONS2 `scripts/lib/robot_profile.py` 的参数注入规则（`bridge.common -> bridge.native -> bridge.ros2` 合并后的每个标量键会作为 launch 参数传给 `a2_control.launch.py`）：
+- **Launch 参数与类型转换**：参考 `sw01_ros_control/launch/sw01_control.launch.py`，在 `a2_control.launch.py` 中声明全量标量参数并转换为节点所需的 `str` / `float` / `int` / `bool` 类型。
+- **话题与服务**：
+
+| 类型 | 名称 | 消息/服务类型 | 说明 |
+|---|---|---|---|
+| Sub | `/cmd_vel`（可配置） | `geometry_msgs/msg/Twist` | 订阅 ONS2 速度指令 |
+| Sub | `/a2/estop` | `std_msgs/msg/Bool` | `true` 触发软件急停并锁死（调用 `StopMove()`），`false` 解除 |
+| Pub | `/a2/bridge_status` | `std_msgs/msg/String` | 发布状态：`IDLE` / `MOVING` / `WATCHDOG_TIMEOUT` / `ESTOP` |
+| Pub | `/a2/sport_mode_state` | `std_msgs/msg/Float32MultiArray` | 转发底层 `rt/lf/sportmodestate` 关键诊断状态（error_code, mode, gait_type, vel 等） |
+| Srv | `/a2/set_climb_mode` | `std_srvs/srv/SetBool` | 切换常规步态与爬坡步态（调用 `SwitchGait(...)`）。`sport_client.hpp` 定义了 `ID_DEFAULT_MODE = 3`、`ID_CLIMB_MODE = 5`，**Stage 1 实机调试时须先用 `a2_sport_client` 例程实测确认 `SwitchGait` 传参枚举值** |
+
+#### 3. 状态机、安全门控与离线单测
+- **控制频率**：独立 `50 Hz` 循环下发，与 `/cmd_vel` 回调线程解耦。
+- **启动安全策略**：默认不在节点启动瞬间自动执行 `StandUp()` / 主动移动（参数 `stand_on_start: false`），要求先由人工通过遥控器确认站立就绪且周围无人员/障碍物后再进入运动控制；保留物理遥控器最高优先级。
+- **速度限幅与死区**：
+  - 前后 `vx ∈ [-0.3, 0.6] m/s`，横移 `vy ∈ [-0.3, 0.3] m/s`（A2 支持横移，`supports_strafe: true`），角速度 `vyaw ∈ [-0.5, 0.5] rad/s`（由 `robot.yaml` 注入）。
+  - 死区阈值 `deadzone: 0.02`：小于阈值直接置 `0.0` 并转为 `StopMove()` / 零指令，防止静止时关节高频微抖。
+- **看门狗保护（Watchdog）**：若 `now - last_cmd_time_ > cmd_vel_timeout`（默认 `0.4 s`），状态切为 `WATCHDOG_TIMEOUT`，立即调用 `StopMove()`。
+- **急停与退出**：收到 `/a2/estop == true` 或 `SIGINT`/`SIGTERM` 时立即调用 `StopMove()`。
+- **本机离线仿真与单元测试**：通过 `ChassisSdk` 抽象基类隔离 SDK 调用，支持 `-DSIMULATION_MODE=ON`（不链接真实网口或由 Mock 实现），在本机通过 `colcon test` 执行限幅、死区、看门狗与急停的 `GTest` 验证。
+
+---
+
+### 5.2 `robots/a2/` 平台档案与参数适配（依据 `ROBOT_PROFILE.md` 与 `sw01` 模板）
+
+#### 1. `robots/a2/robot.yaml` 核心配置项
+- **坐标系与话题**（对齐 ONS2 契约）：
+  - `frames`: `map: map`, `odom: odom`, `base: base_link`, `sensor: odin1_base_link`
+  - `topics`: `odom: /odin1/odometry`, `scan: /scan`, `scan_360: /scan_360`, `cmd_vel: /cmd_vel`
+- **机身包络与自遮挡掩码**（注入 `sliding_map_node`）：
+  - 宇树 A2 站立参考尺寸 `0.82 m (长) × 0.44 m (宽) × 0.57 m (高)`。
+  - `geometry.footprint`: `mode: polygon`, `length: 0.82`, `width: 0.44`, `margin: 0.09`（对应 `1.00 m × 0.62 m` 掩码）。
+  - `geometry.supports_strafe: true`。
+- **斜坡点云过滤（通过 `pc_to_scan`，而非 `sliding_map` 法向量）**：
+  - `bringup.launch.py` 固定加载共享 `sliding_map/config/sliding_map.yaml`（`sliding_map` 仅做 2D 扫描累积与足迹掩码，无斜坡法向量分割）。
+  - 斜坡防误检在 `robots/a2/robot.yaml` 的 **`navigation.min_height` / `navigation.max_height`** 配置，作用于 `pc_to_scan`（以 `odin1_base_link` 原点为 Z=0 基准，`有效障碍高度 = 传感器安装高度 + min_height/max_height`）。
+  - **调优原则**：按实机 ODIN1 安装高度设置 `min_height`，使检测下沿位于**地面以上 `0.15–0.25 m`**（抬高下限避开斜坡地面反射）；设置 `max_height` 使检测上沿覆盖至约 **`1.1 m`**（预留机身 + 后期双光谱云台总高度）。（注：`robot.yaml` 同步前先确认 PC3 安装情况后再在 `robot_calibration.yaml` 微调）
+
+#### 2. NeuPAN 参数适配（`robots/a2/neupan/`）
+- **`planner.yaml`**（参考 `robots/sw01/neupan/planner.yaml`）：
+  - `robot.kinematics: 'diff'`，`robot.length: 1.00`，`robot.width: 0.62`（含余量），`robot.max_speed: [0.6, 0.5]`，`ref_speed: 0.45`。
+  - 保持 `pan.dune_use_analytic: true`（解析 DUNE 闭式解直接适配矩形外形，**无需重训 DUNE 模型**）。
+- **`config.yaml`**（参考 `robots/sw01/neupan/config.yaml`）：
+  - `topic.scan: "/scan_360"`、`topic.odom: "/odin1/odometry"`、`topic.cmd_vel: "/cmd_vel"`。
+  - 开启走廊自适应避障距离：**`adaptive_d_max.enable: true`**（设置 `min: 0.08`、`max: 0.25`、`safety_margin: 0.05`，防止窄管廊规划无解）。
+  - 开启窄道旋转净空门控与走廊保护：**`stuck_escape.rotate_gate_enable: true`**、`rotate_clearance_m`、`corridor_guard_enable: true`、`strafe_enable: true`（利用 A2 横移能力辅助窄道脱困），并限制 `back_speed` 与 `duration_sec` 防止通道内往复倒车死锁。
+
+---
+
+### 5.3 `inspection_hook`（Python 巡检业务钩子，依据 `mission_manager_node.cpp` 核对）
+
+实查 `mission_manager_node.cpp` 确认：`mission_manager` 对外接口位于 `/waypoint_manager/*`，到达航点并完成可选对齐（`ALIGNING`）后自动进入 `DWELLING` 状态倒计时并发布状态话题，**不会主动调用外部业务服务**。
+
+- **输入来源**：
+  - 订阅 `/waypoint_manager/status`（`nav_interfaces/msg/MissionStatus`：`state`, `mission_id`, `current_waypoint_idx`, `total_waypoints`, `dwell_remaining_sec`）
+  - 订阅 `/waypoint_manager/mission_feedback`（`nav_interfaces/msg/MissionEvent`：`event`, `waypoint_idx`, `waypoint_name`, `timestamp`, `message`）
+- **Phase 1 逻辑（Mock，定长停留模式）**：
+  1. 任务通过 `/waypoint_manager/start_mission`（`nav_interfaces/srv/StartMission`）或 Web 控制台下发时，为需巡检航点设置 `Waypoint.dwell_sec`（例如 `2.0 s`）。
+  2. `mock_inspection_node.py` 检测到状态初次切入 `DWELLING`（同一 `mission_id + current_waypoint_idx` 去重）时，打印到达航点编号、名称、时间戳与模拟巡检日志；倒计时结束后 `mission_manager` 自动推进下一航点。
+- **Phase 2 扩展路径（变长载荷异步控制）**：
+  - 当后期接入云台抓拍/气体采样耗时超过固定 `dwell_sec` 时，进入 `DWELLING` 后调用 **`/waypoint_manager/pause`**（`std_srvs/srv/Trigger`，已在源码确认支持 `DWELLING` 状态暂停）→ 执行「云台转预置位 → 双光抓拍 → 读取气体浓度 → 本地落盘缓存」→ 完成后调用 **`/waypoint_manager/resume`** 恢复并前往下一航点。
+
+---
+
+### 5.4 启动编排设计（复用 ONS2 标准架构）
+
+1. **建图与遥控联调**：
+   - 终端/窗口 1：启动 `ros2 launch odin_ros_driver odin1_ros2.launch.py`（`control_command.yaml` 设 `custom_map_mode: 1`）。
+   - 终端/窗口 2：启动 `ros2 launch a2_cmd_vel_bridge a2_control.launch.py` 与 `foxglove_bridge`（`:8765`）。
+   - 终端/窗口 3：启动 `pointcloud_saver` 录制点云并经 `scripts/map_processing/pcd_to_pgm.py` 生成 2D 栅格图（`.pgm` + `.yaml`），通过 `ros2_ws/src/odin_ros_driver/set_param.sh save_map 1` 保存重定位地图（`.bin`）。
+2. **自主导航与巡检（`scripts/ons2_a2.sh`，参考 `scripts/ons2_sw01.sh`）**：
+   - 复用 `scripts/lib/ons2_lib.sh` 的 tmux 编排与门控检查（Gate 1 驱动就绪、Gate 2 重定位成功）：
+     - 窗口 `odin`：`odin1_ros2.launch.py`（`custom_map_mode: 2` 重定位模式；若容器/主机无 `rviz2` 或 `DISPLAY` 则自动回退为 `ros2 run odin_ros_driver host_sdk_sample`）
+     - 窗口 `map_server`：`nav2_map_server` 发布 `/map`
+     - 窗口 `a2`：`ros2 launch ons2_bringup bringup.launch.py profile:=robots/a2/robot.yaml ...`（自动拉起静态 TF、`odin_cloud_temporal_filter`、`pc_to_scan`、`sliding_map_node`、`map_planner_node`、`neupan_action_node.py` 与 `a2_control.launch.py`）
+     - 窗口 `mission`：`mission_manager.launch.py`
+     - 窗口 `atomic` / `waypoint` / `inspection`：`atomic_move.launch.py`、`waypoint_goal_bridge.py`、`mock_inspection_node.py`
+     - 窗口 `rosbridge` / `foxglove` / `web_console`：`:9090`、`:8765` 与 `web_console/run.py`（`:18090`）
+
+---
+
+## 6. 关键基础配置与容器模板
+
+### 6.1 `docker/a2/docker-compose.a2.yml`（统一本机开发与 PC3 ARM64 部署环境）
+```yaml
+services:
+  ons2_a2:
+    build:
+      context: ../..
+      dockerfile: docker/a2/Dockerfile.a2
+      args:
+        BASE_IMAGE: ${A2_BASE_IMAGE:-ros:jazzy-ros-base-noble}
+        SDK_SOURCE: ${A2_SDK_SOURCE:-local}
+      additional_contexts:
+        unitree_sdk2_src: ../../../unitree_sdk2
+    # PC3 defaults to arm64; on x86_64 dev host set A2_IMAGE_ARCH=amd64
+    image: ons2-a2:jazzy-${A2_IMAGE_ARCH:-arm64}
+    container_name: ons2_a2_runtime
+    network_mode: host
+    privileged: true
+    ipc: host
+    init: true
+    restart: unless-stopped
+    environment:
+      - ROS_DOMAIN_ID=98
+      - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+      - ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+      - UNITREE_SDK2_ROOT=/opt/unitree_robotics
+      - PYTHONPATH=/ws/Odin-Nav-Stack2/scripts/lib:/ws/Odin-Nav-Stack2/NeuPAN:/ws/Odin-Nav-Stack2
+      # 铁律：严禁全局设置 CYCLONEDDS_URI，避免与 a2_cmd_vel_bridge 内的 unitree_sdk2 冲突
+    volumes:
+      - ../../:/ws/Odin-Nav-Stack2
+      - /dev/bus/usb:/dev/bus/usb
+    working_dir: /ws/Odin-Nav-Stack2
+    command: tail -f /dev/null
+```
+
+### 6.2 `robots/a2/robot.yaml` 中 `bridge` 配置片段示例
+```yaml
+bridge:
+  common:
+    cmd_vel_topic: /cmd_vel
+    max_linear_vel: 0.60
+    max_angular_vel: 0.50
+    cmd_vel_timeout: 0.40
+  ros2:
+    package: a2_cmd_vel_bridge
+    launch: a2_control.launch.py
+    cmd_vel_topic: /cmd_vel
+  native:
+    # "auto" scans 192.168.123.0/24 (matches br0=192.168.123.164 on PC3); override in robot_calibration.yaml if needed
+    network_interface: auto
+    control_rate: 50.0
+    deadzone: 0.02
+    min_vx: -0.30
+    max_vy: 0.30
+    stand_on_start: false
+    simulation_mode: false
+    publish_state: true
+    climb_gait_id: 5
+    default_gait_id: 3
+```
+
+---
+
+## 7. 本机开发、部署流程与分阶段联调验证计划
+
+### 7.1 本机开发 → 多台 A2 机器狗一键部署工作流
+
+#### 1. 新机器狗从零上线（本机一键纳管并初始化新 PC3）
+1. **硬件连线检查（新狗上电前确认）**：
+   - **ODIN1 连线**：务必采用**带锁紧螺丝的 USB 3.0 Type-C 线缆**接入 PC3 USB 3.0 口并固定线束应力（防止行走震动触发 USB 总线 `-EPROTO` / Reset 掉线）；上电后 `lsusb` 应可见 `2207:0019`，`lsusb -t` 速率应为 `5000M`。
+   - **内网通信**：确认 PC3 `br0`（`192.168.123.164/24`）在线且与 PC1（`192.168.123.161`）互通；记录该机器狗的维护 IP（如 `unitree@<DOG_IP>`，默认 #1 为 `192.168.1.4`）。
+2. **宿主机初始化 + 容器离线构建 + 全量编译 + 自检（单条命令完成）**：
+   - 将本机 SSH 公钥配置免密登录至 `unitree@<DOG_IP>` 后，在本机执行：
+     ```bash
+     cd Odin-Nav-Stack2
+     ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --setup-host --bootstrap
+     ```
+   - `--setup-host` 自动在远端安装 `docker` 与 Compose v2、初始化默认镜像源（若不存在 `/etc/docker/daemon.json`）、将登录用户加入 `docker` 组，并执行 `sudo bash scripts/install_odin_udev.sh` 持久化写入 `/etc/udev/rules.d/99-odin-usb.rules`（禁用 ODIN1 `2207:0019` 及实测父级 Hub 如 `0bda:0411` 的 `power/control` 自动挂起）与 `/etc/tmpfiles.d/odin-usb.conf`（`usbfs_memory_mb=128`）。
+   - `--bootstrap` 自动初始化 `customer_file/`、`ros2_ws/src/map_planner/maps/` 与首版 `robots/a2/robot_calibration.yaml`（从 `.example` 拷贝，绝不覆盖既有标定文件），自动识别目标架构构建并启动带 `init: true` 僵尸进程回收的 `ons2_a2_runtime` 容器，完成 ROS 2 全量编译（`--packages-skip sw01_ros_control`），并在容器内执行包前缀、`ldd` 缺库检查、Python 依赖检查及 `colcon test --packages-select a2_cmd_vel_bridge inspection_hook` 自检。如拉取基础镜像受限，可附加 `--base-image <MIRROR_IMAGE>`。
+3. **分发地图资产与复核单狗外参**：
+   - 从本机或已测绘资产向目标机器狗推送地图集（`.bin` -> `customer_file/`，`.yaml/.pgm` -> `ros2_ws/src/map_planner/maps/`；若使用 `--map-name` 改名，自动同步改写 `.yaml` 中 `image:` 字段）：
+     ```bash
+     ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --skip-code --push-map <LOCAL_MAP_PREFIX> [--map-name <NAME>]
+     ```
+   - 若同型号不同机器狗的雷达安装外参或内网网卡名存在细微差异，直接修改远端 `robots/a2/robot_calibration.yaml` 即可（后续 `deploy_to_a2.sh` 会自动排除并永久保留各狗独占标定与地图资产，同时排除 `calib.yaml` 与 `control_command.yaml.orig`）。
+
+#### 2. 日常本机开发、门禁校验与实机启动
+```bash
+# [Step A] 本机环境：运行一键门禁脚手架（静态红线 + ON/OFF 双模式构建单测 + bringup Launch 契约校验）
+# 可选参数：--quick（仅快速静态+契约校验）、--sim-only（仅测 SIMULATION_MODE=ON）
+cd /ws/Odin-Nav-Stack2
+./scripts/verify_a2.sh
+
+# [Step B] 本机宿主机：增量同步代码与配置至指定 A2 PC3（默认目标 unitree@192.168.1.4）
+# 默认在编译后自动执行容器内 runtime 自检（可加 --skip-verify 跳过；可用 --dry-run / --build-all / --sim）
+./scripts/deploy_to_a2.sh unitree@<DOG_IP> --build
+
+# [Step C] PC3 容器内：启动建图或巡检闭环
+# 支持 --mapping / --with-web / --no-rgb（关闭 RGB/DTOF 降载）/ --with-rgb / --mock-odin / --skip-reloc
+docker exec -it ons2_a2_runtime bash -lc "
+  cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2.sh --map=<NAME> --no-rgb --with-web
+"
+```
+
+### 7.2 分阶段验收标准
+| 阶段 | 执行环境与动作 | 通过标准 |
+|---|---|---|
+| **Stage 0：本机离线仿真** | 本机环境回放实采 ODIN1 管廊 rosbag，运行 `SIMULATION_MODE=ON` 的 `a2_cmd_vel_bridge`、`ons2_bringup` 与 `inspection_hook` | 1. `a2_cmd_vel_bridge` 与 `inspection_hook` 的 `colcon test` 单测全通过；<br>2. 回放斜坡段时 `/scan` 无地面误检，下发测试任务后 `mock_inspection_node` 在 `DWELLING` 状态正常触发。 |
+| **Stage 1：PC3 驱动与桥接** | 在 PC3 容器内启动 `odin1_ros2.launch.py`、`a2_control.launch.py` 与 `foxglove_bridge`，手动 `ros2 topic pub /cmd_vel` | 1. PC3 容器内稳定读取 ODIN1，Foxglove 正常显示 `/odin1/cloud_slam` 与 `/odin1/odometry`；<br>2. FastDDS（`ROS_DOMAIN_ID=98`）与 `unitree_sdk2`（`br0` / Domain 0）无库冲突且互不干扰，前后/横移/旋转方向与 ROS 右手系一致；<br>3. 停发 `/cmd_vel` 或触发 `/a2/estop` 后 `0.5 s` 内自动停稳。 |
+| **Stage 2：短距与斜坡** | PC3 实机录制 30 m（含 1 个上下斜坡）地图（`.bin` + `.pgm/.yaml`），启动 `scripts/ons2_a2.sh` | 1. ODIN1 重定位（Gate 2）无跳变；<br>2. 上坡过程不被 `pc_to_scan` 误检为障碍物；<br>3. 窄道内无反复倒车死锁；实测 Jetson PC3 上 NeuPAN 单步推理耗时接近参考基线（约 30–40 ms）。 |
+| **Stage 3：巡检与断网** | Web 控制台（`:18090`）下发 3–5 个含 `dwell_sec` 航点任务，中途断开外部 Wi-Fi（`192.168.1.4`）/ 调试网线 | 1. 到达各航点进入 `DWELLING` 后正常触发 `mock_inspection_node` 日志；<br>2. 断网后 PC3 独立完成剩余航点并自动返航。 |
+| **Stage 4：长距验证** | 100 m → 300 m → 1 km 分段建图与重定位测试 | 确认长直管廊纵向漂移可控，PC3（15 GiB 内存 + ARM64 8 核）内存与 CPU 占用稳定。 |
