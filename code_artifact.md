@@ -4,7 +4,7 @@
 **基础框架**：`ManifoldTechLtd/Odin-Nav-Stack2`（ONS2） + `unitreerobotics/unitree_sdk2`  
 **应用场景**：1 km 地下综合管廊（含上下斜坡、窄通道、弱网环境）  
 **开发与部署模式**：本机（`x86_64`）开发与离线回放验证 → 部署至 A2 PC3（ARM64 8 核 Cortex‑A78AE，Jetson L4T `R36.5.0`）容器化全机载自主运行  
-**文档版本**：v1.5（固化可多机复制基线：新增 `deploy_to_a2.sh` 一键初始化 `--setup-host` / `--bootstrap` / `--push-map`、Compose `init: true` 进程回收、`ons2_a2.sh` `--no-rgb` / `--with-rgb` 流控开关与带锁紧螺丝 USB 3.0 线缆硬件规范）
+**文档版本**：v1.6（补充 GitHub 公开仓库、现场工程师标准拉取与上机清单；基于 `unitree-a2-v1.5` 运行基线，含 `deploy_to_a2.sh` 一键初始化、Compose `init: true` 进程回收、`ons2_a2.sh` 流控开关与带锁紧螺丝 USB 3.0 线缆硬件规范）
 
 ---
 
@@ -318,7 +318,34 @@ bridge:
 
 ### 7.1 本机开发 → 多台 A2 机器狗一键部署工作流
 
-#### 1. 新机器狗从零上线（本机一键纳管并初始化新 PC3）
+#### 0. 现场工程师 GitHub 拉取与上机标准清单（速查）
+- **代码仓库**：`https://github.com/liuzhaoming5954/unitree-a2-odin-nav`（默认分支 `feat/unitree-a2`，基线标签 `unitree-a2-v1.5`，完整设计与规范文档归档在 `docs` 分支及 Release 附件）。
+- **步骤 1：在新部署机拉取标准工程目录**（仅初始化必需的 `odin_ros_driver` ROS 2 子模块与同级官方 `unitree_sdk2`，无需全量递归 `yolov5` / `odin_rtk_fusion`）：
+  ```bash
+  git clone https://github.com/liuzhaoming5954/unitree-a2-odin-nav.git Odin-Nav-Stack2
+  git -C Odin-Nav-Stack2 submodule update --init --depth 1 ros2_ws/src/odin_ros_driver
+  git clone --depth 1 https://github.com/unitreerobotics/unitree_sdk2.git unitree_sdk2
+  ```
+- **步骤 2：一键纳管、初始化新机器狗 PC3 并自检**（需提前配置 SSH 免密登录 `unitree@<DOG_IP>`，ODIN1 采用带锁紧螺丝 USB 3.0 线接入 PC3）：
+  ```bash
+  cd Odin-Nav-Stack2
+  ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --setup-host --bootstrap
+  ```
+- **步骤 3：推送现场地图资产**：
+  ```bash
+  ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --skip-code --push-map <本地地图前缀> --map-name <MAP_NAME>
+  ```
+- **步骤 4：上机启动巡检 / 建图与安全停机**（启动前请先用物理遥控器确认机器狗站立且通道安全；默认 `stand_on_start: false`）：
+  ```bash
+  # 启动巡检导航（关闭 RGB/DTOF 视频流降载，并开启 Web 控制台 http://<DOG_IP>:18090）
+  ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2.sh --map=<MAP_NAME> --no-rgb --with-web"'
+
+  # 如需开启 RGB/DTOF（例如查看相机画面或建图需要），去掉 --no-rgb 或显式加 --with-rgb；建图模式加 --mapping
+  # 安全停机（发送 SIGINT 触发 StopMove 并清理后台节点）
+  ssh unitree@<DOG_IP> 'docker exec ons2_a2_runtime bash -lc "cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2_stop.sh"'
+  ```
+
+#### 1. 新机器狗从零上线详细步骤与机制说明
 1. **硬件连线检查（新狗上电前确认）**：
    - **ODIN1 连线**：务必采用**带锁紧螺丝的 USB 3.0 Type-C 线缆**接入 PC3 USB 3.0 口并固定线束应力（防止行走震动触发 USB 总线 `-EPROTO` / Reset 掉线）；上电后 `lsusb` 应可见 `2207:0019`，`lsusb -t` 速率应为 `5000M`。
    - **内网通信**：确认 PC3 `br0`（`192.168.123.164/24`）在线且与 PC1（`192.168.123.161`）互通；记录该机器狗的维护 IP（如 `unitree@<DOG_IP>`，默认 #1 为 `192.168.1.4`）。
