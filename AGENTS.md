@@ -19,11 +19,15 @@
 - `Odin-Nav-Stack2/ros2_ws/src/a2_cmd_vel_bridge/`
 - `Odin-Nav-Stack2/ros2_ws/src/inspection_hook/`
 - `Odin-Nav-Stack2/scripts/` 下 A2 专属脚本（`ons2_a2.sh`、`ons2_a2_stop.sh`、`deploy_to_a2.sh`、`install_odin_udev.sh`、`verify_a2.sh`）
-- `code_artifact.md`（详细设计文档）
+- 工作区根目录辅助与文档：`sync_a2_remotes.sh`（GitHub + Gitee 双仓同步脚本）、`AGENTS.md`、`code_artifact.md`
 
-### 例外审批与 Git 分支
+### 例外审批与 Git 分支与双仓协同
 - 若确实需要修改 `Odin-Nav-Stack2` 公共代码（如扩展 `scripts/lib/robot_profile.py` 或 `ons2_bringup/launch/bringup.launch.py` 以支持传感器俯仰角 `pitch`），必须**先向用户说明原因与影响范围，获批后单独改动**，禁止顺手夹带修改核心包。
 - `Odin-Nav-Stack2` 内的所有 A2 改动必须在独立特性分支 **`feat/unitree-a2`** 上进行，保持上游基线可追溯。
+- **GitHub + Gitee 双仓隔离同步纪律**：
+  - 本机开发分支与 `github` 远程（`liuzhaoming5954/unitree-a2-odin-nav`）的 `feat/unitree-a2` 必须保持上游 URL 纯净，禁止把 Gitee 镜像地址改写提交（如 `693da0c`）或 `gitee.com` URL 合入开发主干；
+  - 推送统一在工作区根目录运行 `./sync_a2_remotes.sh`（先校验并推 GitHub，再在临时 detached worktree 合并推送 `gitee` 镜像，同时同步双边 `docs` 分支）；
+  - 若现场同事直接在 `gitee` 提交了修复，通过 `./sync_a2_remotes.sh --status` 定位后，仅使用 `git -C Odin-Nav-Stack2 cherry-pick <sha>` 回流纯业务提交，严禁直接执行 `git merge gitee/feat/unitree-a2`。
 - 严禁将 `.bag` / `mcap` 录包、地图 `.bin` / `.pgm`、编译产物（`build/`、`install/`、`log/`）或系统凭据提交至源码仓库。
 
 ---
@@ -37,7 +41,7 @@
 - **零宿主机路径硬编码**：
   - 所有 Launch、配置文件与脚本禁止硬编码本机或 PC3 的用户名/绝对路径（如 `/home/<user>/...`），统一使用 `ament_index_python`（`get_package_share_directory` / `FindPackageShare`）、相对仓库根路径或容器内固定挂载路径 `/ws/Odin-Nav-Stack2`。
 - **现场资产与部署隔离**：
-  - PC3 现场实测的传感器外参（`robots/a2/robot_calibration.yaml`）、实机网卡配置与地图数据属于现场独占资产，`scripts/deploy_to_a2.sh` 执行 `rsync` 同步时必须跳过/排除覆盖这些文件。
+  - PC3 现场实测的传感器外参（`robots/a2/robot_calibration.yaml`）、实机网卡配置、地图数据（`customer_file/`、`ros2_ws/src/map_planner/maps/*.{pgm,yaml}`）以及运行时驱动产物（`ros2_ws/src/odin_ros_driver/config/calib.yaml`、`control_command.yaml.orig`）属于现场独占资产，`scripts/deploy_to_a2.sh` 执行 `rsync` 同步时必须跳过/排除覆盖与删除这些文件。
 
 ---
 
@@ -55,6 +59,7 @@
 - `a2_cmd_vel_bridge` 必须保持**纯控制逻辑层与硬件 SDK 封装层分离**（`ChassisSdk` 抽象基类 + `UnitreeA2Sdk` 实现）：
   - 必须支持 `-DSIMULATION_MODE=ON` 编译并在无真机 SDK / 网卡环境下运行单元测试。
   - 凡修改速度限幅、死区（`0.02`）、看门狗超时（`0.4 s`）、`/a2/estop` 软件急停、信号退出停机（`StopMove()`）或状态机流转，均须同步补充/更新 `test_a2_bridge.cpp`，确保在本机通过 `./scripts/verify_a2.sh`（或 `colcon test --packages-select a2_cmd_vel_bridge inspection_hook`）全部通过。
+  - 每次变更部署脚本、容器编排或同步脚本后，须通过 `./scripts/verify_a2.sh` 验证 Compose `init: true`、脚本 CLI 参数与现场排除规则、USB 稳定性目标及 GitHub/Gitee 隔离边界。
 - **实机安全红线**：
   - 默认 `stand_on_start: false`，禁止节点启动时自动执行 `StandUp()` 或主动发出非零速度指令。
   - 保持宇树物理遥控器最高优先级；软件急停触发或进程退出时必须显式调用 `StopMove()`。

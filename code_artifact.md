@@ -4,7 +4,7 @@
 **基础框架**：`ManifoldTechLtd/Odin-Nav-Stack2`（ONS2） + `unitreerobotics/unitree_sdk2`  
 **应用场景**：1 km 地下综合管廊（含上下斜坡、窄通道、弱网环境）  
 **开发与部署模式**：本机（`x86_64`）开发与离线回放验证 → 部署至 A2 PC3（ARM64 8 核 Cortex‑A78AE，Jetson L4T `R36.5.0`）容器化全机载自主运行  
-**文档版本**：v1.7（补充 GitHub + Gitee 双仓协同同步脚本 `sync_a2_remotes.sh` 与国内现场 Gitee 镜像拉取清单；基于 `unitree-a2-v1.5` 运行基线）
+**文档版本**：v1.8（同步 `AGENTS.md` 双仓纪律与 `verify_a2.sh` harness 扩展校验：Compose `init: true`、现场排除保护、`ons2_a2.sh`/`deploy_to_a2.sh` CLI 校验、Gitee 镜像 URL 防泄露与 `sync_a2_remotes.sh` 检查）
 
 ---
 
@@ -373,7 +373,7 @@ bridge:
 
 #### 2. 日常本机开发、门禁校验与实机启动
 ```bash
-# [Step A] 本机环境：运行一键门禁脚手架（静态红线 + ON/OFF 双模式构建单测 + bringup Launch 契约校验）
+# [Step A] 本机环境：运行一键门禁脚手架（白名单与 Gitee 防泄露 + 静态红线 + init:true/排除保护/CLI + ON/OFF 双模式构建单测 + bringup Launch 契约校验）
 # 可选参数：--quick（仅快速静态+契约校验）、--sim-only（仅测 SIMULATION_MODE=ON）
 cd /ws/Odin-Nav-Stack2
 ./scripts/verify_a2.sh
