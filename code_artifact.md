@@ -4,7 +4,7 @@
 **基础框架**：`ManifoldTechLtd/Odin-Nav-Stack2`（ONS2） + `unitreerobotics/unitree_sdk2`  
 **应用场景**：1 km 地下综合管廊（含上下斜坡、窄通道、弱网环境）  
 **开发与部署模式**：本机（`x86_64`）开发与离线回放验证 → 部署至 A2 PC3（ARM64 8 核 Cortex‑A78AE，Jetson L4T `R36.5.0`）容器化全机载自主运行  
-**文档版本**：v1.6（补充 GitHub 公开仓库、现场工程师标准拉取与上机清单；基于 `unitree-a2-v1.5` 运行基线，含 `deploy_to_a2.sh` 一键初始化、Compose `init: true` 进程回收、`ons2_a2.sh` 流控开关与带锁紧螺丝 USB 3.0 线缆硬件规范）
+**文档版本**：v1.7（补充 GitHub + Gitee 双仓协同同步脚本 `sync_a2_remotes.sh` 与国内现场 Gitee 镜像拉取清单；基于 `unitree-a2-v1.5` 运行基线）
 
 ---
 
@@ -318,13 +318,20 @@ bridge:
 
 ### 7.1 本机开发 → 多台 A2 机器狗一键部署工作流
 
-#### 0. 现场工程师 GitHub 拉取与上机标准清单（速查）
-- **代码仓库**：`https://github.com/liuzhaoming5954/unitree-a2-odin-nav`（默认分支 `feat/unitree-a2`，基线标签 `unitree-a2-v1.5`，完整设计与规范文档归档在 `docs` 分支及 Release 附件）。
+#### 0. 现场工程师拉取与上机标准清单（速查：GitHub 主仓 / Gitee 国内镜像）
+- **主仓库（GitHub）**：`https://github.com/liuzhaoming5954/unitree-a2-odin-nav`（默认分支 `feat/unitree-a2`，基线标签 `unitree-a2-v1.5`，完整设计与规范文档归档在 `docs` 分支及 Release 附件）。
+- **国内现场镜像（Gitee）**：`https://gitee.com/yangrui7520/unitree-a2-odin-nav`（`feat/unitree-a2` 分支已叠加 `693da0c` 将全部子模块与依赖指向 Gitee，国内现场无需连 GitHub）。
 - **步骤 1：在新部署机拉取标准工程目录**（仅初始化必需的 `odin_ros_driver` ROS 2 子模块与同级官方 `unitree_sdk2`，无需全量递归 `yolov5` / `odin_rtk_fusion`）：
   ```bash
-  git clone https://github.com/liuzhaoming5954/unitree-a2-odin-nav.git Odin-Nav-Stack2
+  # [方式 A] 国内现场推荐（全部走 Gitee，无需访问 GitHub）
+  git clone https://gitee.com/yangrui7520/unitree-a2-odin-nav.git Odin-Nav-Stack2
   git -C Odin-Nav-Stack2 submodule update --init --depth 1 ros2_ws/src/odin_ros_driver
-  git clone --depth 1 https://github.com/unitreerobotics/unitree_sdk2.git unitree_sdk2
+  git clone --depth 1 https://gitee.com/yangrui7520/unitree_sdk2.git unitree_sdk2
+
+  # [方式 B] GitHub 上游主仓
+  # git clone https://github.com/liuzhaoming5954/unitree-a2-odin-nav.git Odin-Nav-Stack2
+  # git -C Odin-Nav-Stack2 submodule update --init --depth 1 ros2_ws/src/odin_ros_driver
+  # git clone --depth 1 https://github.com/unitreerobotics/unitree_sdk2.git unitree_sdk2
   ```
 - **步骤 2：一键纳管、初始化新机器狗 PC3 并自检**（需提前配置 SSH 免密登录 `unitree@<DOG_IP>`，ODIN1 采用带锁紧螺丝 USB 3.0 线接入 PC3）：
   ```bash
@@ -381,6 +388,17 @@ docker exec -it ons2_a2_runtime bash -lc "
   cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2.sh --map=<NAME> --no-rgb --with-web
 "
 ```
+
+#### 3. GitHub 主仓 + Gitee 镜像双仓同步维护（`sync_a2_remotes.sh`）
+- **同步原则**：本地开发分支与 `github/feat/unitree-a2` 始终保持干净的上游 URL（不合入 Gitee 镜像改写提交 `693da0c`），以确保 `./scripts/verify_a2.sh` 白名单门禁永远通过；工作区根目录的 `sync_a2_remotes.sh` 会在临时 detached worktree 中自动把新增业务提交合并到 `gitee/feat/unitree-a2` 并同步推送双边 `docs` 分支：
+  ```bash
+  # 在工作区根目录执行：
+  ./sync_a2_remotes.sh --status      # 只读核对 local / github / gitee 状态，并检测 Gitee 侧非镜像新提交
+  ./sync_a2_remotes.sh --dry-run     # 预演门禁、临时合并与双边推送（不改远端）
+  ./sync_a2_remotes.sh               # 一键校验并双推 feat/unitree-a2、main 与 docs 分支
+  ./sync_a2_remotes.sh --full-verify # 推前跑完整双模式编译与单测门禁
+  ```
+- **若现场同事直接往 Gitee 提交了代码**：先通过 `./sync_a2_remotes.sh --status` 查出对应 commit hash，再用 `git -C Odin-Nav-Stack2 cherry-pick <sha>` 仅回流业务修改（跳过 `693da0c`），跑通 `./scripts/verify_a2.sh` 后再运行 `./sync_a2_remotes.sh`。
 
 ### 7.2 分阶段验收标准
 | 阶段 | 执行环境与动作 | 通过标准 |
