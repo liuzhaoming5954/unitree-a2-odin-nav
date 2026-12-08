@@ -156,6 +156,15 @@ has_main = subprocess.run(
 ).returncode == 0
 if has_main:
     changed_paths.extend(git_lines("diff", "--name-only", "main...HEAD"))
+    mirror_commits = git_lines("log", "main..HEAD", "--grep=Gitee mirrors", "--oneline")
+    if mirror_commits:
+        print(
+            "Detected Gitee mirror adapter commit inside feat/unitree-a2; "
+            "keep GitHub/local branch pure and use ../sync_a2_remotes.sh:\n  "
+            + "\n  ".join(mirror_commits),
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 violations = []
 artifact_hits = []
@@ -245,10 +254,13 @@ for path in targets:
             if not re.search(r"\bunset\s+CYCLONEDDS_URI\b", line):
                 errors.append(f"{rel}:{lineno}: global CYCLONEDDS_URI must not be set: {stripped}")
 
-# Verify docker-compose.a2.yml FastDDS isolation env
+# Verify docker-compose.a2.yml FastDDS isolation env and init process reaping
 compose_path = repo_root / "docker" / "a2" / "docker-compose.a2.yml"
 compose_data = yaml.safe_load(compose_path.read_text(encoding="utf-8")) or {}
-env_list = compose_data.get("services", {}).get("ons2_a2", {}).get("environment", [])
+ons2_service = compose_data.get("services", {}).get("ons2_a2", {})
+if ons2_service.get("init") is not True:
+    errors.append(f"docker/a2/docker-compose.a2.yml: services.ons2_a2.init must be true (got {ons2_service.get('init')!r})")
+env_list = ons2_service.get("environment", [])
 env_map = {}
 for item in env_list:
     if isinstance(item, str) and "=" in item:
@@ -288,6 +300,37 @@ launch_text = (repo_root / "ros2_ws" / "src" / "a2_cmd_vel_bridge" / "launch" / 
 if "'stand_on_start': (bool, False)" not in launch_text:
     errors.append("a2_cmd_vel_bridge/launch/a2_control.launch.py: 'stand_on_start' default must be (bool, False)")
 
+# Verify clean branch Dockerfile.a2 does not leak Gitee mirror URLs
+dockerfile_text = (repo_root / "docker" / "a2" / "Dockerfile.a2").read_text(encoding="utf-8")
+if "gitee.com" in dockerfile_text:
+    errors.append("docker/a2/Dockerfile.a2: gitee.com URL leaked into clean branch (keep upstream GitHub URL here)")
+
+# Verify deploy_to_a2.sh keeps mandatory field-asset rsync exclusions
+deploy_text = (repo_root / "scripts" / "deploy_to_a2.sh").read_text(encoding="utf-8")
+for req_excl in (
+    "robots/a2/robot_calibration.yaml",
+    "customer_file/",
+    "ros2_ws/src/map_planner/maps/*.pgm",
+    "ros2_ws/src/map_planner/maps/*.yaml",
+    "ros2_ws/src/odin_ros_driver/config/calib.yaml",
+    "ros2_ws/src/odin_ros_driver/config/control_command.yaml.orig",
+):
+    if f"--exclude='{req_excl}'" not in deploy_text:
+        errors.append(f"scripts/deploy_to_a2.sh: missing required rsync exclude --exclude='{req_excl}'")
+
+# Verify install_odin_udev.sh keeps persistent USB stability targets
+udev_text = (repo_root / "scripts" / "install_odin_udev.sh").read_text(encoding="utf-8")
+for req_udev in ("/etc/udev/rules.d/99-odin-usb.rules", "/etc/tmpfiles.d/odin-usb.conf", "usbfs_memory_mb"):
+    if req_udev not in udev_text:
+        errors.append(f"scripts/install_odin_udev.sh: missing required persistent target '{req_udev}'")
+
+# Check sibling workspace dual-sync script for hardcoded host paths when present
+sync_script = repo_root.parent / "sync_a2_remotes.sh"
+if sync_script.is_file():
+    for lineno, line in enumerate(sync_script.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+        if host_path_re.search(line):
+            errors.append(f"../sync_a2_remotes.sh:{lineno}: hardcoded host path found: {line.strip()}")
+
 if errors:
     print("Static redline check failures:", file=sys.stderr)
     for err in errors:
@@ -314,6 +357,31 @@ check_scripts_and_yaml() {
 
   "${REPO_ROOT}/scripts/deploy_to_a2.sh" --help >/dev/null || fail "deploy_to_a2.sh --help failed"
   "${REPO_ROOT}/scripts/install_odin_udev.sh" --help >/dev/null || fail "install_odin_udev.sh --help failed"
+
+  local tmp_help_dir
+  tmp_help_dir="$(mktemp -d)"
+  rmdir "${tmp_help_dir}"
+  A2_LOG_DIR="${tmp_help_dir}" "${REPO_ROOT}/scripts/ons2_a2.sh" --help >/dev/null || fail "ons2_a2.sh --help failed"
+  if [[ -e "${tmp_help_dir}" ]]; then
+    rm -rf "${tmp_help_dir}"
+    fail "ons2_a2.sh --help must not create A2_LOG_DIR"
+  fi
+
+  local ons2_help deploy_help
+  ons2_help="$("${REPO_ROOT}/scripts/ons2_a2.sh" --help)"
+  grep -q -- "--no-rgb" <<< "${ons2_help}" || fail "ons2_a2.sh --help missing --no-rgb"
+  grep -q -- "--with-rgb" <<< "${ons2_help}" || fail "ons2_a2.sh --help missing --with-rgb"
+  deploy_help="$("${REPO_ROOT}/scripts/deploy_to_a2.sh" --help)"
+  for flag in --setup-host --bootstrap --push-map --init-calib; do
+    grep -q -- "${flag}" <<< "${deploy_help}" || fail "deploy_to_a2.sh --help missing ${flag}"
+  done
+
+  local sync_script="${REPO_ROOT}/../sync_a2_remotes.sh"
+  if [[ -f "${sync_script}" ]]; then
+    [[ -x "${sync_script}" ]] || fail "Workspace sync script is not executable (+x): ${sync_script}"
+    bash -n "${sync_script}" || fail "bash -n syntax error in ${sync_script}"
+    "${sync_script}" --help >/dev/null || fail "sync_a2_remotes.sh --help failed"
+  fi
 
   python3 - "${REPO_ROOT}" <<'PY'
 from pathlib import Path
