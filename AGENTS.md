@@ -17,8 +17,12 @@
 - `Odin-Nav-Stack2/docker/a2/`（`Dockerfile.a2`、`docker-compose.a2.yml`）
 - `Odin-Nav-Stack2/robots/a2/`（`robot.yaml`、`robot_calibration.yaml`、`neupan/config.yaml`、`neupan/planner.yaml`）
 - `Odin-Nav-Stack2/ros2_ws/src/a2_cmd_vel_bridge/`
+- `Odin-Nav-Stack2/ros2_ws/src/a2_arm_bridge/`
+- `Odin-Nav-Stack2/ros2_ws/src/piper_msgs/`（最小 vendoring 自 `agilexrobotics/piper_ros` `humble` 分支的 PiPER 接口包）
+- `Odin-Nav-Stack2/ros2_ws/src/piper/`（PiPER SocketCAN 单臂驱动及 Jazzy 兼容补丁）
 - `Odin-Nav-Stack2/ros2_ws/src/inspection_hook/`
-- `Odin-Nav-Stack2/scripts/` 下 A2 专属脚本（`ons2_a2.sh`、`ons2_a2_stop.sh`、`deploy_to_a2.sh`、`install_odin_udev.sh`、`verify_a2.sh`）
+- `Odin-Nav-Stack2/web_console/`（PC3 上位机控制台与 PiPER 机械臂交互扩展）
+- `Odin-Nav-Stack2/scripts/` 下 A2 专属脚本（`ons2_a2.sh`、`ons2_a2_stop.sh`、`deploy_to_a2.sh`、`install_odin_udev.sh`、`install_piper_can.sh`、`verify_a2.sh`）
 - 工作区根目录辅助与文档：`sync_a2_remotes.sh`（GitHub + Gitee 双仓同步脚本）、`AGENTS.md`、`code_artifact.md`
 
 ### 例外审批与 Git 分支与双仓协同
@@ -38,6 +42,7 @@
   - ROS 2 内部栈必须保持 ONS2 原生默认 **FastDDS（`rmw_fastrtps_cpp`）**，固定 `ROS_DOMAIN_ID=98` 与 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`。
   - **严禁**在容器、脚本或启动环境中全局设置 `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp` 或 `CYCLONEDDS_URI`，避免与 `unitree_sdk2` 自带 `libddsc.so` / `libddscxx.so` 发生符号冲突或干扰网卡绑定。
   - `unitree_sdk2` 的 CycloneDDS（Domain `0`）仅限封装在 `a2_cmd_vel_bridge` 内部使用，连接 PC1 所在 `192.168.123.0/24` 网段。
+  - PiPER 机械臂使用宿主机 `gs_usb.ko` 创建的专用 SocketCAN 网卡 `can_piper`（`1 Mbps`，`1d50:606f`），与 PC3 板载 `can0`（`mttcan`）物理隔离，仅由 `piper_single_ctrl` 访问；`a2_arm_bridge` 与 `web_console` 保持在 FastDDS `ROS_DOMAIN_ID=98` 本机域内。
 - **零宿主机路径硬编码**：
   - 所有 Launch、配置文件与脚本禁止硬编码本机或 PC3 的用户名/绝对路径（如 `/home/<user>/...`），统一使用 `ament_index_python`（`get_package_share_directory` / `FindPackageShare`）、相对仓库根路径或容器内固定挂载路径 `/ws/Odin-Nav-Stack2`。
 - **现场资产与部署隔离**：
@@ -58,11 +63,12 @@
 
 - `a2_cmd_vel_bridge` 必须保持**纯控制逻辑层与硬件 SDK 封装层分离**（`ChassisSdk` 抽象基类 + `UnitreeA2Sdk` 实现）：
   - 必须支持 `-DSIMULATION_MODE=ON` 编译并在无真机 SDK / 网卡环境下运行单元测试。
-  - 凡修改速度限幅、死区（`0.02`）、看门狗超时（`0.4 s`）、`/a2/estop` 软件急停、信号退出停机（`StopMove()`）或状态机流转，均须同步补充/更新 `test_a2_bridge.cpp`，确保在本机通过 `./scripts/verify_a2.sh`（或 `colcon test --packages-select a2_cmd_vel_bridge inspection_hook`）全部通过。
-  - 每次变更部署脚本、容器编排或同步脚本后，须通过 `./scripts/verify_a2.sh` 验证 Compose `init: true`、脚本 CLI 参数与现场排除规则、USB 稳定性目标及 GitHub/Gitee 隔离边界。
+  - 凡修改速度限幅、死区（`0.02`）、看门狗超时（`0.4 s`）、`/a2/estop` 软件急停、信号退出停机（`StopMove()`）或状态机流转，均须同步补充/更新 `test_a2_bridge.cpp`，确保在本机通过 `./scripts/verify_a2.sh`（或 `colcon test --packages-select a2_cmd_vel_bridge inspection_hook a2_arm_bridge`）全部通过；修改 `web_console` 须通过 `pytest web_console/tests`。
+  - 每次变更部署脚本、容器编排或同步脚本后，须通过 `./scripts/verify_a2.sh` 验证 Compose `init: true`、脚本 CLI 参数与现场排除规则、USB/CAN 稳定性目标及 GitHub/Gitee 隔离边界。
 - **实机安全红线**：
   - 默认 `stand_on_start: false`，禁止节点启动时自动执行 `StandUp()` 或主动发出非零速度指令。
   - 保持宇树物理遥控器最高优先级；软件急停触发或进程退出时必须显式调用 `StopMove()`。
+  - PiPER 机械臂严格保持 `auto_enable: false` 与 `exit_on_can_loss: false`（未上电时优雅等待），`a2_arm_bridge` 内部锁必须可重入（`RLock`）且严禁持锁发布 DDS/阻塞 RPC，急停或 `ons2_a2_stop.sh` SIGINT 时就地定姿冻结而不突然断使能，去使能前须弹出防坠落二次确认，且禁止往 `inspection_hook` 自动注入巡检触发臂动流程。
 
 ---
 
@@ -73,4 +79,4 @@
   - Python 遵循 PEP 8、清晰函数职责划分与类型标注。
   - 禁止复制粘贴大段重复逻辑，复用公共 helper 与 ONS2 既有工具（如 `scripts/lib/ons2_lib.sh`、`robot_profile.py`）。
 - **设计文档同步**：
-  - 每完成一个阶段模块，或修改了对外话题、服务、YAML 字段、Launch 参数及部署命令时，必须同步更新工作区根目录的 `code_artifact.md`，确保设计与实现始终一致。
+  - 每完成一个阶段模块，或修改了对外话题、服务、YAML 字段、Launch 参数、Harness 门禁及部署命令时，必须同步更新工作区根目录的 `code_artifact.md`（必要时通过 `./sync_a2_remotes.sh` 同步至双边 `docs` 分支），确保设计与实现始终一致。

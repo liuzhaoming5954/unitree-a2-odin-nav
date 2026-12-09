@@ -1,10 +1,10 @@
 # 管廊巡检机器人软件系统详细设计文档
 
-**适用硬件**：宇树 A2（Unitree A2，含 PC1 运控单元 + PC3 算力开发单元） + 留形 ODIN1（机载导航，USB 3.0 接入 PC3） + 留形 Q9000（前期离线测绘）  
-**基础框架**：`ManifoldTechLtd/Odin-Nav-Stack2`（ONS2） + `unitreerobotics/unitree_sdk2`  
+**适用硬件**：宇树 A2（Unitree A2，含 PC1 运控单元 + PC3 算力开发单元） + 留形 ODIN1（机载导航，USB 3.0 接入 PC3） + 留形 Q9000（前期离线测绘） + 松灵 PiPER 六轴机械臂（USB-to-CAN `1d50:606f` 接入 PC3）  
+**基础框架**：`ManifoldTechLtd/Odin-Nav-Stack2`（ONS2） + `unitreerobotics/unitree_sdk2` + `agilexrobotics/piper_ros`（`humble` 分支最小 vendoring + ROS 2 Jazzy 适配）  
 **应用场景**：1 km 地下综合管廊（含上下斜坡、窄通道、弱网环境）  
 **开发与部署模式**：本机（`x86_64`）开发与离线回放验证 → 部署至 A2 PC3（ARM64 8 核 Cortex‑A78AE，Jetson L4T `R36.5.0`）容器化全机载自主运行  
-**文档版本**：v1.8（同步 `AGENTS.md` 双仓纪律与 `verify_a2.sh` harness 扩展校验：Compose `init: true`、现场排除保护、`ons2_a2.sh`/`deploy_to_a2.sh` CLI 校验、Gitee 镜像 URL 防泄露与 `sync_a2_remotes.sh` 检查）
+**文档版本**：v1.9（新增松灵 PiPER 机械臂 PC3 `gs_usb.ko` CAN 驱动、`piper_msgs`/`piper`/`a2_arm_bridge` 桥接包、`web_console` 上位机机械臂控制面板与 HTTP API、`--with-arm`/`--with-can` 启停部署与 `verify_a2.sh` 校验同步）
 
 ---
 
@@ -16,8 +16,9 @@
 3. 在 `ros2_ws/src/` 下开发 `a2_cmd_vel_bridge`（参考 `sw01_ros_control` 架构），对接 `unitree::robot::a2::SportClient` 高层运动控制接口，实现看门狗、急停、限幅与仿真隔离。
 4. 新增 `robots/a2/` 专属平台档案（按 `robots/_template/robot.yaml` 与 `robots/sw01/` 规范），通过 ONS2 现有 `ons2_bringup/launch/bringup.launch.py` 与 `scripts/ons2_a2.sh` 接入；完成机身包络、`odin1_base_link -> base_link` 外参、窄道防死锁与斜坡高度切片适配。
 5. 在 `ros2_ws/src/` 下开发 `inspection_hook` 占位节点，订阅 `mission_manager`（`/waypoint_manager/status` 与 `/waypoint_manager/mission_feedback`）的 `DWELLING` 状态触发巡检逻辑，为后期载荷预留标准控制路径。
+6. 集成松灵 PiPER 六轴机械臂人工操控闭环：PC3 宿主机离线构建 `gs_usb.ko` 并固定映射为 `can_piper`（`1 Mbps`）；容器内接入最小 vendoring 包 `piper_msgs`/`piper` 与安全桥接包 `a2_arm_bridge`；上位机 `web_console`（`:18090`）新增使能/失能、定姿暂停、折叠收拢、预设位置、XYZ ± 点动、关节微调与夹爪开合交互（与 `inspection_hook` 解耦，不做自动巡检触发臂动）。
 
-### 1.2 后期扩展范围（Phase 2：巡检载荷接入，本期仅预留接口）
+### 1.2 后期扩展范围（Phase 2：巡检载荷与自动化作业，本期仅预留接口）
 - 双光谱云台（可见光 + 红外热成像）预置位控制与抓拍。
 - 多合一气体检测仪串口/CAN 数据采集与阈值告警。
 - 断网本地缓存（SQLite/JSON）与回网自动同步。
@@ -44,6 +45,7 @@
 | **PC3 机内网桥 `br0`** | `192.168.123.164/24` | 连接 PC1 所在 `192.168.123.0/24` 内部网段，**专供 `a2_cmd_vel_bridge` 的 `unitree_sdk2`（Domain 0）使用**（`network_interface: auto` 自动识别） |
 | **PC3 维护 Wi‑Fi** | `192.168.1.4/24` | 本机 SSH 登录、`rsync` 代码部署与 Web（`:18090`）/ Rosbridge（`:9090`）/ Foxglove（`:8765`）调试；**进入管廊断网后由 PC3 全机载独立闭环** |
 | **PC3 USB 3.0** | 直连留形 ODIN1 模组 | 点云、里程计、RGB 数据；供电独立接 A2 12V/24V 电源口；宿主机安装 udev 规则（常见 VID/PID `2207:0019`）并透传 `/dev/bus/usb` 至容器 |
+| **PC3 USB-to-CAN (`can_piper`)** | USB 适配器（`1d50:606f`）连接 PiPER 机械臂 | 宿主机加载 `gs_usb.ko` 并映射为固定网卡 **`can_piper`（`1 Mbps`）**，与 Jetson 板载 `can0`（`mttcan`）隔离；容器 `host` 网络直接访问，专供 `/piper/piper_single_ctrl` 通信 |
 
 ### 2.3 数据流与运行边界架构
 ```text
@@ -63,7 +65,12 @@
 │                              │                                       │  内置 CycloneDDS Domain 0)          │
 │                              │                                       ▼                                      │
 │                              │                               PC3 网桥 br0 (192.168.123.164) ──► [PC1 .161]  │
-│                              └── /waypoint_manager/status (DWELLING) ──► [inspection_hook]                  │
+│                              ├── /waypoint_manager/status (DWELLING) ──► [inspection_hook]                  │
+│                              │                                                                              │
+│  [web_console (:18090)] ◄──(/a2/arm/{state,command,enable,stop}, FastDDS 98)──► [a2_arm_bridge]            │
+│                                                                                     │ (/piper/*)            │
+│                                                                                     ▼                       │
+│  [PiPER 六轴机械臂] ◄─────────────(宿主机 gs_usb: can_piper @ 1 Mbps)─────────── [piper_single_ctrl]        │
 └─────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
         ▲                                                                   │
         │ SSH / rsync 部署 (unitree@192.168.1.4)                            │ Web (:18090) / Foxglove (:8765)
@@ -111,7 +118,9 @@ Odin-Nav-Stack2/
 │   ├── ons2_a2_stop.sh                  # A2 整栈停止脚本（参考 ons2_sw01_stop.sh）
 │   ├── deploy_to_a2.sh                  # 本机一键 rsync 同步至 PC3（默认 unitree@192.168.1.4，支持 --build / --build-all）
 │   ├── install_odin_udev.sh             # PC3 宿主机安装 ODIN1 USB udev（权限/禁挂起）、usbfs_memory_mb 持久化与 5000M 校验脚本
-│   └── verify_a2.sh                     # 一键门禁脚手架（只读区/红线静态检查 + 双模式构建单测 + Launch 契约校验）
+│   ├── install_piper_can.sh             # PC3 宿主机编译/加载 gs_usb.ko 并固化 99-piper-can.rules (can_piper @ 1 Mbps)
+│   └── verify_a2.sh                     # 一键门禁脚手架（只读区/红线静态检查 + 双模式构建单测 + web_console 单测 + Launch 契约校验）
+├── web_console/                         # PC3 上位机浏览器控制台 (:18090)，含 PiPER 机械臂后端 arm.py 与 /api/arm/* 接口
 ├── robots/
 │   └── a2/                              # 宇树 A2 专属档案（遵循 ROBOT_PROFILE.md schema）
 │       ├── .gitignore                   # 忽略现场独占 robot_calibration.yaml 与合并文件 .robot_effective.yaml
@@ -153,6 +162,15 @@ Odin-Nav-Stack2/
             │   └── mock_inspection_node.py
             └── test/
                 └── test_inspection_hook.py
+        ├── piper_msgs/                  # [CMake/rosidl] PiPER 机械臂消息与使能服务（PiperStatusMsg, PosCmd, Enable）
+        ├── piper/                       # [Python] PiPER SocketCAN 驱动节点（补丁：exit_on_can_loss=False、gripper 限幅顺序修复）
+        └── a2_arm_bridge/               # [Python] /a2/arm/* <-> /piper/* 安全限幅、轨迹插值、急停定姿与仿真桥接
+            ├── config/arm_params.yaml   # 关节角/工作空间边界、单步点动阈值与 stow/ready/zero 预设位
+            ├── launch/a2_arm.launch.py  # 拉起 /piper/piper_single_ctrl（默认 auto_enable=false）与 a2_arm_bridge
+            ├── a2_arm_bridge/
+            │   ├── arm_logic.py         # 纯逻辑状态机、XYZ/关节平滑插值与四元数->欧拉角
+            │   └── a2_arm_bridge_node.py
+            └── test/test_a2_arm_bridge.py
 ```
 
 ---
@@ -230,6 +248,29 @@ Odin-Nav-Stack2/
   2. `mock_inspection_node.py` 检测到状态初次切入 `DWELLING`（同一 `mission_id + current_waypoint_idx` 去重）时，打印到达航点编号、名称、时间戳与模拟巡检日志；倒计时结束后 `mission_manager` 自动推进下一航点。
 - **Phase 2 扩展路径（变长载荷异步控制）**：
   - 当后期接入云台抓拍/气体采样耗时超过固定 `dwell_sec` 时，进入 `DWELLING` 后调用 **`/waypoint_manager/pause`**（`std_srvs/srv/Trigger`，已在源码确认支持 `DWELLING` 状态暂停）→ 执行「云台转预置位 → 双光抓拍 → 读取气体浓度 → 本地落盘缓存」→ 完成后调用 **`/waypoint_manager/resume`** 恢复并前往下一航点。
+
+### 5.3.1 松灵 PiPER 机械臂控制子系统（`piper` + `a2_arm_bridge` + `web_console`）
+
+- **实机机型与固件实测记录（PC3 `can_piper`）**：
+  - 实测接入型号：**`Piper_X_MC`（PiPER X）**，硬件 `H-V1.2-1`，固件 **`S-V1.9-1`**，总线电压 `23.0 V`（`low_spd` `vol=230`），反馈帧率 `200 Hz`（总 CAN 帧率约 `2320 fps`）；已完成 PC3 容器下实机上使能/去使能、定姿暂停、折叠收拢与预设位置、XYZ ± 点动、关节微调及夹爪开合动作联调。
+  - 按实机 `0x473` 固件查询对齐 `arm_params.yaml` 与 `arm_logic.py` 关节软限位：J1 `[-150°, 150°]`（`±2.618 rad`）、J2 `[0°, 180°]`（`0..3.141 rad`）、J3 `[-170°, 0°]`（`-2.967..0 rad`）、**J4/J5 `[-89°, 89°]`（`±1.553 rad`）**、**J6 `[-170°, 170°]`（`±2.967 rad`）**。
+  - 实操提示：`piper_ctrl_single_node` 执行 `enable_srv` 上使能时会同步触发一次 `GripperCtrl(0, ...)` 使能夹爪，点击「上使能」前请确保夹爪未夹持负载；点击「失能」前请先执行「折叠收拢」并人工轻托防坠落。
+- **宿主机 CAN 驱动与网卡隔离（PC3）**：
+  - Jetson L4T `5.15.185-tegra` 原生未编译 `gs_usb` 驱动，而板载 `mttcan` 占用 `can0`。通过 `scripts/install_piper_can.sh` 为 USB-to-CAN 适配器（`1d50:606f`）离线构建/持久化加载 `gs_usb.ko`（`/lib/modules/5.15.185-tegra/updates/drivers/net/can/usb/gs_usb.ko`、`modules-load.d/gs_usb.conf`），并经 `/etc/udev/rules.d/99-piper-can.rules` 固定映射为 SocketCAN 接口 **`can_piper`**（`1000000 bps`、`restart-ms 100`、关闭 USB autosuspend）。
+  - 容器镜像 `docker/a2/Dockerfile.a2` 预装 `can-utils`、`ethtool`、`python-can` 与 `piper_sdk`（严格维持 `numpy<2`、`scipy<1.13`）。
+- **ROS 2 Jazzy 最小 vendoring 与关键修复（`piper_msgs` / `piper`）**：
+  - `piper_ctrl_single_node` 以独立命名空间 `/piper` 运行，避免占用意图不明的全局 `/joint_states`。
+  - 补丁 `exit_on_can_loss`（默认 `False`）：当机械臂尚未上电或总线无 CAN 帧时保持优雅等待，不再自杀退出；并修复 `pos_callback` 中 `gripper` 先判断上限再乘 `1e6` 导致的夹爪截断 Bug。
+- **`a2_arm_bridge` 安全契约与接口**：
+  - 严格默认 `auto_enable: false` 与平滑速度插值（`50 Hz` 控制循环，工作空间与单步 XYZ / 关节偏移双重限幅）；
+  - 订阅 `/emergency_stop`（`Bool`）：触发急停时**立即以当前关节反馈覆盖目标保持定姿（防无抱闸关节坠落）**而非盲目断使能；`ons2_a2_stop.sh` 先发 `SIGINT` 触发 `freeze_on_shutdown()`；
+  - 对外接口（FastDDS `ROS_DOMAIN_ID=98`）：
+    - Pub `/a2/arm/state`（`std_msgs/String`，JSON 状态：连线/使能/忙碌/急停/关节角/夹爪开度/末端 XYZ/预设位列表）
+    - Sub `/a2/arm/command`（`std_msgs/String`，JSON 命令：`preset`、`jog_xyz`、`jog_joint`、`gripper`、`stop`）
+    - Srv `/a2/arm/enable`（`std_srvs/SetBool`）、`/a2/arm/stop`（`std_srvs/Trigger`）
+- **Web 控制台交互（`web_console` `:18090`）**：
+  - 后端新增 `web_console/arm.py`（`ArmController`）与 `POST /api/arm/enable`、`POST /api/arm/stop`、`POST /api/arm/command`，状态同步合入 `GET /api/state`（`arm` 字段）；
+  - 前端 `#armCard` 仅提供人工操控按钮：**上使能 / 去使能（带防坠落确认） / 定姿暂停 / 折叠收拢与预设位置（`stow` / `ready` / `zero`） / 末端 XYZ ± 点动（`1/3/5 cm`） / `J1`–`J6` 关节微调（`2°/5°/10°`） / 夹爪张开与闭合**，保持与 `inspection_hook` 解耦，未带 `--with-arm` 启动时不影响底盘与其它机型操作。
 
 ---
 
@@ -333,37 +374,38 @@ bridge:
   # git -C Odin-Nav-Stack2 submodule update --init --depth 1 ros2_ws/src/odin_ros_driver
   # git clone --depth 1 https://github.com/unitreerobotics/unitree_sdk2.git unitree_sdk2
   ```
-- **步骤 2：一键纳管、初始化新机器狗 PC3 并自检**（需提前配置 SSH 免密登录 `unitree@<DOG_IP>`，ODIN1 采用带锁紧螺丝 USB 3.0 线接入 PC3）：
+- **步骤 2：一键纳管、初始化新机器狗 PC3 并自检**（需提前配置 SSH 免密登录 `unitree@<DOG_IP>`，ODIN1 采用带锁紧螺丝 USB 3.0 线接入 PC3；若搭载 PiPER 机械臂再追加 `--with-can`）：
   ```bash
   cd Odin-Nav-Stack2
-  ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --setup-host --bootstrap
+  ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --setup-host --bootstrap [--with-can]
   ```
 - **步骤 3：推送现场地图资产**：
   ```bash
   ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --skip-code --push-map <本地地图前缀> --map-name <MAP_NAME>
   ```
-- **步骤 4：上机启动巡检 / 建图与安全停机**（启动前请先用物理遥控器确认机器狗站立且通道安全；默认 `stand_on_start: false`）：
+- **步骤 4：上机启动巡检 / 建图与安全停机**（启动前请先用物理遥控器确认机器狗站立且通道安全；默认 `stand_on_start: false`、`auto_enable: false`）：
   ```bash
-  # 启动巡检导航（关闭 RGB/DTOF 视频流降载，并开启 Web 控制台 http://<DOG_IP>:18090）
-  ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2.sh --map=<MAP_NAME> --no-rgb --with-web"'
+  # 启动巡检导航（关闭 RGB/DTOF 视频流降载，并开启 Web 控制台 http://<DOG_IP>:18090；加 --with-arm 同步拉起 PiPER 机械臂控制）
+  ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2.sh --map=<MAP_NAME> --no-rgb --with-web [--with-arm]"'
 
   # 如需开启 RGB/DTOF（例如查看相机画面或建图需要），去掉 --no-rgb 或显式加 --with-rgb；建图模式加 --mapping
-  # 安全停机（发送 SIGINT 触发 StopMove 并清理后台节点）
+  # 安全停机（发送 SIGINT 触发底盘 StopMove 与机械臂定姿冻结，并清理后台节点）
   ssh unitree@<DOG_IP> 'docker exec ons2_a2_runtime bash -lc "cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2_stop.sh"'
   ```
 
 #### 1. 新机器狗从零上线详细步骤与机制说明
 1. **硬件连线检查（新狗上电前确认）**：
    - **ODIN1 连线**：务必采用**带锁紧螺丝的 USB 3.0 Type-C 线缆**接入 PC3 USB 3.0 口并固定线束应力（防止行走震动触发 USB 总线 `-EPROTO` / Reset 掉线）；上电后 `lsusb` 应可见 `2207:0019`，`lsusb -t` 速率应为 `5000M`。
+   - **PiPER USB-CAN（如选配机械臂）**：USB-to-CAN 适配器（`1d50:606f`）插入 PC3，配合 `--with-can` 持久化加载 `gs_usb.ko` 并映射为 `can_piper`（`1 Mbps`），不干扰板载 `can0`。
    - **内网通信**：确认 PC3 `br0`（`192.168.123.164/24`）在线且与 PC1（`192.168.123.161`）互通；记录该机器狗的维护 IP（如 `unitree@<DOG_IP>`，默认 #1 为 `192.168.1.4`）。
 2. **宿主机初始化 + 容器离线构建 + 全量编译 + 自检（单条命令完成）**：
    - 将本机 SSH 公钥配置免密登录至 `unitree@<DOG_IP>` 后，在本机执行：
      ```bash
      cd Odin-Nav-Stack2
-     ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --setup-host --bootstrap
+     ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --setup-host --bootstrap [--with-can]
      ```
-   - `--setup-host` 自动在远端安装 `docker` 与 Compose v2、初始化默认镜像源（若不存在 `/etc/docker/daemon.json`）、将登录用户加入 `docker` 组，并执行 `sudo bash scripts/install_odin_udev.sh` 持久化写入 `/etc/udev/rules.d/99-odin-usb.rules`（禁用 ODIN1 `2207:0019` 及实测父级 Hub 如 `0bda:0411` 的 `power/control` 自动挂起）与 `/etc/tmpfiles.d/odin-usb.conf`（`usbfs_memory_mb=128`）。
-   - `--bootstrap` 自动初始化 `customer_file/`、`ros2_ws/src/map_planner/maps/` 与首版 `robots/a2/robot_calibration.yaml`（从 `.example` 拷贝，绝不覆盖既有标定文件），自动识别目标架构构建并启动带 `init: true` 僵尸进程回收的 `ons2_a2_runtime` 容器，完成 ROS 2 全量编译（`--packages-skip sw01_ros_control`），并在容器内执行包前缀、`ldd` 缺库检查、Python 依赖检查及 `colcon test --packages-select a2_cmd_vel_bridge inspection_hook` 自检。如拉取基础镜像受限，可附加 `--base-image <MIRROR_IMAGE>`。
+   - `--setup-host` 自动在远端安装 `docker` 与 Compose v2、初始化默认镜像源（若不存在 `/etc/docker/daemon.json`）、将登录用户加入 `docker` 组，并执行 `sudo bash scripts/install_odin_udev.sh` 持久化写入 `/etc/udev/rules.d/99-odin-usb.rules`（禁用 ODIN1 `2207:0019` 及实测父级 Hub 如 `0bda:0411` 的 `power/control` 自动挂起）与 `/etc/tmpfiles.d/odin-usb.conf`（`usbfs_memory_mb=128`）；若加 `--with-can`，同步调用 `sudo bash scripts/install_piper_can.sh` 固化 `gs_usb.ko` 与 `/etc/udev/rules.d/99-piper-can.rules`（`can_piper`）。
+   - `--bootstrap` 自动初始化 `customer_file/`、`ros2_ws/src/map_planner/maps/` 与首版 `robots/a2/robot_calibration.yaml`（从 `.example` 拷贝，绝不覆盖既有标定文件），自动识别目标架构构建并启动带 `init: true` 僵尸进程回收的 `ons2_a2_runtime` 容器，完成 ROS 2 全量编译（`--packages-skip sw01_ros_control`），并在容器内执行包前缀、`ldd` 缺库检查、Python 依赖检查（含 `can`、`piper_sdk`）及 `colcon test --packages-select a2_cmd_vel_bridge inspection_hook a2_arm_bridge` 自检。如拉取基础镜像受限，可附加 `--base-image <MIRROR_IMAGE>`。
 3. **分发地图资产与复核单狗外参**：
    - 从本机或已测绘资产向目标机器狗推送地图集（`.bin` -> `customer_file/`，`.yaml/.pgm` -> `ros2_ws/src/map_planner/maps/`；若使用 `--map-name` 改名，自动同步改写 `.yaml` 中 `image:` 字段）：
      ```bash
@@ -373,20 +415,24 @@ bridge:
 
 #### 2. 日常本机开发、门禁校验与实机启动
 ```bash
-# [Step A] 本机环境：运行一键门禁脚手架（白名单与 Gitee 防泄露 + 静态红线 + init:true/排除保护/CLI + ON/OFF 双模式构建单测 + bringup Launch 契约校验）
-# 可选参数：--quick（仅快速静态+契约校验）、--sim-only（仅测 SIMULATION_MODE=ON）
+# [Step A] 本机环境：运行一键门禁脚手架（白名单与 Gitee 防泄露 + 静态红线 + init:true/依赖钉死/排除保护/CLI + ON/OFF 双模式构建单测 + web_console 单测 + Launch 契约校验）
+# 可选参数：--quick（仅快速静态+契约+test_arm校验）、--sim-only（仅测 SIMULATION_MODE=ON）
 cd /ws/Odin-Nav-Stack2
 ./scripts/verify_a2.sh
 
 # [Step B] 本机宿主机：增量同步代码与配置至指定 A2 PC3（默认目标 unitree@192.168.1.4）
-# 默认在编译后自动执行容器内 runtime 自检（可加 --skip-verify 跳过；可用 --dry-run / --build-all / --sim）
+# 默认在编译后自动执行容器内 runtime 自检（含 nav_interfaces / a2_cmd_vel_bridge / inspection_hook / piper_msgs / piper / a2_arm_bridge）
+# 新接入 PiPER USB-CAN 宿主机时追加 --with-can（使用 ssh -t 执行 install_piper_can.sh）
 ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --build
 
 # [Step C] PC3 容器内：启动建图或巡检闭环
-# 支持 --mapping / --with-web / --no-rgb（关闭 RGB/DTOF 降载）/ --with-rgb / --mock-odin / --skip-reloc
+# 支持 --mapping / --with-web / --with-arm / --can-port=can_piper / --sim-arm / --no-rgb / --with-rgb / --mock-odin / --skip-reloc
 docker exec -it ons2_a2_runtime bash -lc "
-  cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2.sh --map=<NAME> --no-rgb --with-web
+  cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2.sh --map=<NAME> --no-rgb --with-web --with-arm
 "
+
+# 如仅需单测 PiPER 机械臂与 Web 控制台（不启底盘/ODIN1）：
+# docker exec -d ons2_a2_runtime bash -lc "source /opt/ros/jazzy/setup.bash && source /ws/Odin-Nav-Stack2/ros2_ws/install/setup.bash && export ROS_DOMAIN_ID=98 RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST && unset CYCLONEDDS_URI && export PYTHONPATH=/ws/Odin-Nav-Stack2/scripts/lib:/ws/Odin-Nav-Stack2/NeuPAN:/ws/Odin-Nav-Stack2:\${PYTHONPATH:-} && cd /ws/Odin-Nav-Stack2 && tmux new-session -d -s ons2_a2 'ros2 launch a2_arm_bridge a2_arm.launch.py' && tmux new-window -t ons2_a2 -n web 'python3 -m web_console.run --port 18090'"
 ```
 
 #### 3. GitHub 主仓 + Gitee 镜像双仓同步维护（`sync_a2_remotes.sh`）
@@ -403,8 +449,8 @@ docker exec -it ons2_a2_runtime bash -lc "
 ### 7.2 分阶段验收标准
 | 阶段 | 执行环境与动作 | 通过标准 |
 |---|---|---|
-| **Stage 0：本机离线仿真** | 本机环境回放实采 ODIN1 管廊 rosbag，运行 `SIMULATION_MODE=ON` 的 `a2_cmd_vel_bridge`、`ons2_bringup` 与 `inspection_hook` | 1. `a2_cmd_vel_bridge` 与 `inspection_hook` 的 `colcon test` 单测全通过；<br>2. 回放斜坡段时 `/scan` 无地面误检，下发测试任务后 `mock_inspection_node` 在 `DWELLING` 状态正常触发。 |
-| **Stage 1：PC3 驱动与桥接** | 在 PC3 容器内启动 `odin1_ros2.launch.py`、`a2_control.launch.py` 与 `foxglove_bridge`，手动 `ros2 topic pub /cmd_vel` | 1. PC3 容器内稳定读取 ODIN1，Foxglove 正常显示 `/odin1/cloud_slam` 与 `/odin1/odometry`；<br>2. FastDDS（`ROS_DOMAIN_ID=98`）与 `unitree_sdk2`（`br0` / Domain 0）无库冲突且互不干扰，前后/横移/旋转方向与 ROS 右手系一致；<br>3. 停发 `/cmd_vel` 或触发 `/a2/estop` 后 `0.5 s` 内自动停稳。 |
+| **Stage 0：本机离线仿真** | 本机环境回放实采 ODIN1 管廊 rosbag，运行 `SIMULATION_MODE=ON` 的 `a2_cmd_vel_bridge`、`a2_arm_bridge`、`ons2_bringup` 与 `inspection_hook` | 1. `./scripts/verify_a2.sh` 全门禁通过（`a2_cmd_vel_bridge`、`inspection_hook`、`a2_arm_bridge` 与 `web_console/tests` 0 失败 0 跳过）；<br>2. 回放斜坡段时 `/scan` 无地面误检，下发测试任务后 `mock_inspection_node` 在 `DWELLING` 状态正常触发。 |
+| **Stage 1：PC3 驱动与桥接** | 在 PC3 容器内启动 `odin1_ros2.launch.py`、`a2_control.launch.py`、`a2_arm.launch.py` 与 `web_console` | 1. PC3 容器内稳定读取 ODIN1，`can_piper`（`1 Mbps`）就绪且与 `can0` 隔离；未上电时 `piper_single_ctrl` 优雅等待；<br>2. FastDDS（`ROS_DOMAIN_ID=98`）与 `unitree_sdk2`（`br0` / Domain 0）无库冲突，前后/横移/旋转方向与 ROS 右手系一致；<br>3. 停发 `/cmd_vel` 或触发 `/a2/estop` 后底盘 `0.5 s` 内停稳，机械臂就地定姿冻结不坠落，网页端使能/折叠/点动/关节微调/夹爪控制响应正常（**✅ PiPER-X `Piper_X_MC` / `S-V1.9-1` CAN 与 Web 操控联调已通过**）。 |
 | **Stage 2：短距与斜坡** | PC3 实机录制 30 m（含 1 个上下斜坡）地图（`.bin` + `.pgm/.yaml`），启动 `scripts/ons2_a2.sh` | 1. ODIN1 重定位（Gate 2）无跳变；<br>2. 上坡过程不被 `pc_to_scan` 误检为障碍物；<br>3. 窄道内无反复倒车死锁；实测 Jetson PC3 上 NeuPAN 单步推理耗时接近参考基线（约 30–40 ms）。 |
 | **Stage 3：巡检与断网** | Web 控制台（`:18090`）下发 3–5 个含 `dwell_sec` 航点任务，中途断开外部 Wi-Fi（`192.168.1.4`）/ 调试网线 | 1. 到达各航点进入 `DWELLING` 后正常触发 `mock_inspection_node` 日志；<br>2. 断网后 PC3 独立完成剩余航点并自动返航。 |
 | **Stage 4：长距验证** | 100 m → 300 m → 1 km 分段建图与重定位测试 | 确认长直管廊纵向漂移可控，PC3（15 GiB 内存 + ARM64 8 核）内存与 CPU 占用稳定。 |
