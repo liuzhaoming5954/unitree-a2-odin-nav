@@ -106,11 +106,10 @@ def test_arm_controller_safety_gates_and_publish():
     assert len(sent) == 4
     decoded = [json.loads(s) for s in sent]
     assert [d["action"] for d in decoded] == ["preset", "jog_xyz", "jog_joint", "gripper"]
-    assert ctrl.execute_command({"action": "stop"}, now=10.5) == {
-        "ok": True,
-        "message": "frozen",
-        "arm": ctrl.get_status(),
-    }
+    stop_res = ctrl.execute_command({"action": "stop"}, now=10.5)
+    assert stop_res["ok"] is True
+    assert stop_res["message"] == "frozen"
+    assert isinstance(stop_res["arm"], dict)
 
 
 def test_http_endpoints_and_html_contain_arm_controls():

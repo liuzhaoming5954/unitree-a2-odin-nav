@@ -310,10 +310,19 @@ launch_text = (repo_root / "ros2_ws" / "src" / "a2_cmd_vel_bridge" / "launch" / 
 if "'stand_on_start': (bool, False)" not in launch_text:
     errors.append("a2_cmd_vel_bridge/launch/a2_control.launch.py: 'stand_on_start' default must be (bool, False)")
 
-# Verify clean branch Dockerfile.a2 does not leak Gitee mirror URLs
+# Verify clean branch Dockerfile.a2 does not leak Gitee mirror URLs and preserves PiPER + NumPy<2 pins
 dockerfile_text = (repo_root / "docker" / "a2" / "Dockerfile.a2").read_text(encoding="utf-8")
 if "gitee.com" in dockerfile_text:
     errors.append("docker/a2/Dockerfile.a2: gitee.com URL leaked into clean branch (keep upstream GitHub URL here)")
+for req_pkg in ("can-utils", "ethtool", "python-can", "piper_sdk", "numpy<2", "scipy<1.13"):
+    if req_pkg not in dockerfile_text:
+        errors.append(f"docker/a2/Dockerfile.a2: missing required dependency/pin '{req_pkg}'")
+
+# Verify ons2_a2_stop.sh freezes and cleans up both chassis and PiPER arm nodes
+stop_text = (repo_root / "scripts" / "ons2_a2_stop.sh").read_text(encoding="utf-8")
+for req_stop in ("a2_cmd_vel_bridge", "a2_arm_bridge", "piper_single_ctrl"):
+    if req_stop not in stop_text:
+        errors.append(f"scripts/ons2_a2_stop.sh: missing cleanup target '{req_stop}'")
 
 # Verify deploy_to_a2.sh keeps mandatory field-asset rsync exclusions
 deploy_text = (repo_root / "scripts" / "deploy_to_a2.sh").read_text(encoding="utf-8")
@@ -455,12 +464,27 @@ assert bridge_args.get("default_gait_id") == "3"
 assert rp.local_planner_backend(profile) == "neupan"
 assert rp.global_planner_backend(profile) == "map_planner"
 assert rp.bridge_launch_file(profile) is not None
+
+arm_params_path = repo_root / "ros2_ws" / "src" / "a2_arm_bridge" / "config" / "arm_params.yaml"
+arm_params = (yaml.safe_load(arm_params_path.read_text(encoding="utf-8")) or {}).get("a2_arm_bridge", {}).get("ros__parameters", {})
+for req_arm_key in ("can_port", "joint_limits_min_rad", "joint_limits_max_rad", "workspace_min_xyz_m", "workspace_max_xyz_m"):
+    assert req_arm_key in arm_params, f"Missing '{req_arm_key}' in arm_params.yaml"
+assert len(arm_params["joint_limits_min_rad"]) == 6
+assert len(arm_params["joint_limits_max_rad"]) == 6
+assert arm_params.get("simulation_mode") is False
 PY
 
   python3 "${REPO_ROOT}/scripts/lib/robot_profile.py" --neupan-config "${REPO_ROOT}/robots/a2/robot.yaml" >/dev/null
   python3 "${REPO_ROOT}/scripts/lib/robot_profile.py" --local-planner "${REPO_ROOT}/robots/a2/robot.yaml" >/dev/null
   python3 "${REPO_ROOT}/scripts/lib/robot_profile.py" --global-planner "${REPO_ROOT}/robots/a2/robot.yaml" >/dev/null
   python3 "${REPO_ROOT}/scripts/lib/robot_profile.py" --mission-args "${REPO_ROOT}/robots/a2/robot.yaml" >/dev/null
+
+  if [[ "${SKIP_BUILD}" -eq 1 ]] && python3 -c "import pytest" >/dev/null 2>&1; then
+    (
+      cd "${REPO_ROOT}"
+      python3 -m pytest web_console/tests/test_arm.py -q
+    ) || fail "web_console/tests/test_arm.py failed in quick mode"
+  fi
   pass "Shell scripts, YAML files & robot_profile.py schema checks passed"
 }
 
@@ -681,9 +705,16 @@ cfg_path = includes[neupan_includes[0]]["config_file"]
 assert cfg_path.endswith("robots/a2/neupan/config.yaml"), f"Unexpected neupan config path: {cfg_path}"
 print("Resolved nodes:", node_execs)
 print("Resolved a2_control.launch.py args:", bridge_args)
+
+# Also verify a2_arm.launch.py contract resolution (both simulation_mode=false and true)
+arm_launch = os.path.join(get_package_share_directory("a2_arm_bridge"), "launch", "a2_arm.launch.py")
+arm_ld = PythonLaunchDescriptionSource(arm_launch).get_launch_description(launch.LaunchContext())
+arm_arg_names = [e.name for e in arm_ld.entities if hasattr(e, "name")]
+for req_arg in ("simulation_mode", "can_port", "piper_ns", "gripper_exist", "params_file"):
+    assert req_arg in arm_arg_names, f"Missing launch argument '{req_arg}' in a2_arm.launch.py"
 PY
 
-  pass "ons2_bringup bringup.launch.py contract resolution verified"
+  pass "ons2_bringup & a2_arm Launch contract resolution verified"
 }
 
 main() {
