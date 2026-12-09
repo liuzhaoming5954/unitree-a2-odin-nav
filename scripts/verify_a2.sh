@@ -117,13 +117,18 @@ ALLOWED_PREFIXES = (
     "docker/a2/",
     "robots/a2/",
     "ros2_ws/src/a2_cmd_vel_bridge/",
+    "ros2_ws/src/a2_arm_bridge/",
+    "ros2_ws/src/piper_msgs/",
+    "ros2_ws/src/piper/",
     "ros2_ws/src/inspection_hook/",
+    "web_console/",
 )
 ALLOWED_EXACT = {
     "scripts/ons2_a2.sh",
     "scripts/ons2_a2_stop.sh",
     "scripts/deploy_to_a2.sh",
     "scripts/install_odin_udev.sh",
+    "scripts/install_piper_can.sh",
     "scripts/verify_a2.sh",
 }
 FORBIDDEN_ARTIFACT_RE = re.compile(
@@ -208,13 +213,18 @@ scan_roots = [
     repo_root / "docker" / "a2",
     repo_root / "robots" / "a2",
     repo_root / "ros2_ws" / "src" / "a2_cmd_vel_bridge",
+    repo_root / "ros2_ws" / "src" / "a2_arm_bridge",
+    repo_root / "ros2_ws" / "src" / "piper_msgs",
+    repo_root / "ros2_ws" / "src" / "piper",
     repo_root / "ros2_ws" / "src" / "inspection_hook",
+    repo_root / "web_console",
 ]
 scan_files = [
     repo_root / "scripts" / "ons2_a2.sh",
     repo_root / "scripts" / "ons2_a2_stop.sh",
     repo_root / "scripts" / "deploy_to_a2.sh",
     repo_root / "scripts" / "install_odin_udev.sh",
+    repo_root / "scripts" / "install_piper_can.sh",
 ]
 
 SKIP_DIRS = {"__pycache__", ".pytest_cache", "build", "install", "log"}
@@ -318,11 +328,22 @@ for req_excl in (
     if f"--exclude='{req_excl}'" not in deploy_text:
         errors.append(f"scripts/deploy_to_a2.sh: missing required rsync exclude --exclude='{req_excl}'")
 
-# Verify install_odin_udev.sh keeps persistent USB stability targets
+# Verify install_odin_udev.sh & install_piper_can.sh persistent targets
 udev_text = (repo_root / "scripts" / "install_odin_udev.sh").read_text(encoding="utf-8")
 for req_udev in ("/etc/udev/rules.d/99-odin-usb.rules", "/etc/tmpfiles.d/odin-usb.conf", "usbfs_memory_mb"):
     if req_udev not in udev_text:
         errors.append(f"scripts/install_odin_udev.sh: missing required persistent target '{req_udev}'")
+
+can_udev_text = (repo_root / "scripts" / "install_piper_can.sh").read_text(encoding="utf-8")
+for req_can in ("/etc/udev/rules.d/99-piper-can.rules", "/etc/modules-load.d/gs_usb.conf", "can_piper"):
+    if req_can not in can_udev_text:
+        errors.append(f"scripts/install_piper_can.sh: missing required target '{req_can}'")
+
+# Verify PiPER arm launch safety defaults (never auto-enable, wait gracefully on CAN loss)
+arm_launch_text = (repo_root / "ros2_ws" / "src" / "a2_arm_bridge" / "launch" / "a2_arm.launch.py").read_text(encoding="utf-8")
+for req_arm in ("'auto_enable': False", "'exit_on_can_loss': False"):
+    if req_arm not in arm_launch_text:
+        errors.append(f"a2_arm_bridge/launch/a2_arm.launch.py: missing safety default {req_arm}")
 
 # Check sibling workspace dual-sync script for hardcoded host paths when present
 sync_script = repo_root.parent / "sync_a2_remotes.sh"
@@ -347,6 +368,7 @@ check_scripts_and_yaml() {
     "${REPO_ROOT}/scripts/ons2_a2_stop.sh"
     "${REPO_ROOT}/scripts/deploy_to_a2.sh"
     "${REPO_ROOT}/scripts/install_odin_udev.sh"
+    "${REPO_ROOT}/scripts/install_piper_can.sh"
     "${REPO_ROOT}/scripts/verify_a2.sh"
   )
   for script in "${scripts[@]}"; do
@@ -357,6 +379,7 @@ check_scripts_and_yaml() {
 
   "${REPO_ROOT}/scripts/deploy_to_a2.sh" --help >/dev/null || fail "deploy_to_a2.sh --help failed"
   "${REPO_ROOT}/scripts/install_odin_udev.sh" --help >/dev/null || fail "install_odin_udev.sh --help failed"
+  "${REPO_ROOT}/scripts/install_piper_can.sh" --help >/dev/null || fail "install_piper_can.sh --help failed"
 
   local tmp_help_dir
   tmp_help_dir="$(mktemp -d)"
@@ -369,10 +392,11 @@ check_scripts_and_yaml() {
 
   local ons2_help deploy_help
   ons2_help="$("${REPO_ROOT}/scripts/ons2_a2.sh" --help)"
-  grep -q -- "--no-rgb" <<< "${ons2_help}" || fail "ons2_a2.sh --help missing --no-rgb"
-  grep -q -- "--with-rgb" <<< "${ons2_help}" || fail "ons2_a2.sh --help missing --with-rgb"
+  for flag in --no-rgb --with-rgb --with-arm --can-port --sim-arm; do
+    grep -q -- "${flag}" <<< "${ons2_help}" || fail "ons2_a2.sh --help missing ${flag}"
+  done
   deploy_help="$("${REPO_ROOT}/scripts/deploy_to_a2.sh" --help)"
-  for flag in --setup-host --bootstrap --push-map --init-calib; do
+  for flag in --setup-host --with-can --bootstrap --push-map --init-calib; do
     grep -q -- "${flag}" <<< "${deploy_help}" || fail "deploy_to_a2.sh --help missing ${flag}"
   done
 
@@ -397,6 +421,7 @@ yaml_files = (
     + list((repo_root / "robots" / "a2").rglob("*.yaml"))
     + list((repo_root / "robots" / "a2").glob("*.yaml.example"))
     + list((repo_root / "ros2_ws" / "src" / "a2_cmd_vel_bridge" / "config").glob("*.yaml"))
+    + list((repo_root / "ros2_ws" / "src" / "a2_arm_bridge" / "config").glob("*.yaml"))
 )
 for yf in sorted(yaml_files):
     yaml.safe_load(yf.read_text(encoding="utf-8"))
@@ -525,7 +550,7 @@ run_mode_build_and_test() {
   (
     cd "${ROS2_WS}"
     colcon build --symlink-install \
-      --packages-select a2_cmd_vel_bridge inspection_hook \
+      --packages-select a2_cmd_vel_bridge inspection_hook piper_msgs piper a2_arm_bridge \
       --cmake-clean-cache --cmake-args "-DSIMULATION_MODE=${mode}"
   ) || fail "colcon build failed (SIMULATION_MODE=${mode})"
 
@@ -534,10 +559,17 @@ run_mode_build_and_test() {
   (
     source_ros2_env 1
     cd "${ROS2_WS}"
-    colcon test --packages-select a2_cmd_vel_bridge inspection_hook --event-handlers console_direct+
+    colcon test --packages-select a2_cmd_vel_bridge inspection_hook a2_arm_bridge --event-handlers console_direct+
   ) || fail "colcon test failed (SIMULATION_MODE=${mode})"
 
-  verify_test_results "${mode}" a2_cmd_vel_bridge inspection_hook
+  verify_test_results "${mode}" a2_cmd_vel_bridge inspection_hook a2_arm_bridge
+
+  if python3 -c "import pytest" >/dev/null 2>&1; then
+    (
+      cd "${REPO_ROOT}"
+      python3 -m pytest web_console/tests -q
+    ) || fail "web_console pytest suite failed"
+  fi
 
   if [[ "${mode}" == "ON" ]]; then
     local smoke_log rc=0
@@ -559,6 +591,26 @@ run_mode_build_and_test() {
       fail "Simulation runtime smoke did not initialize SimChassisSdk"
     }
     rm -f "${smoke_log}"
+
+    local arm_smoke_log arm_rc=0
+    arm_smoke_log="$(mktemp)"
+    set +e
+    (
+      source_ros2_env 1
+      timeout 2 ros2 run a2_arm_bridge a2_arm_bridge --ros-args -p simulation_mode:=true >"${arm_smoke_log}" 2>&1
+    )
+    arm_rc=$?
+    set -e
+    cat "${arm_smoke_log}"
+    if [[ "${arm_rc}" -ne 0 && "${arm_rc}" -ne 124 ]]; then
+      rm -f "${arm_smoke_log}"
+      fail "a2_arm_bridge simulation smoke exited unexpectedly with code ${arm_rc}"
+    fi
+    grep -q "a2_arm_bridge started:.*sim=True" "${arm_smoke_log}" || {
+      rm -f "${arm_smoke_log}"
+      fail "a2_arm_bridge simulation smoke did not start in simulation mode"
+    }
+    rm -f "${arm_smoke_log}"
   fi
 
   pass "SIMULATION_MODE=${mode} build, ldd, colcon test (0 skipped/failures) verified"

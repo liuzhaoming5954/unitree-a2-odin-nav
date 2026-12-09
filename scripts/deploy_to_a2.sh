@@ -14,6 +14,7 @@ DRY_RUN=0
 TRIGGER_BUILD=0
 BUILD_ALL=0
 SETUP_HOST=0
+SETUP_CAN=0
 BOOTSTRAP=0
 INIT_CALIB=0
 SKIP_CODE=0
@@ -38,10 +39,11 @@ Defaults:
 Options:
   --dry-run             Preview rsync transfers without writing to PC3
   --setup-host          Provision host Docker, Compose v2, and Odin USB udev/power rules (uses ssh -t)
+  --with-can            Also install/reload PiPER gs_usb CAN driver & 99-piper-can.rules on host (uses ssh -t)
   --bootstrap           First-time setup: init dirs/calib, build/start ons2_a2_runtime, full build & verify
   --base-image IMAGE    Override A2_BASE_IMAGE during --bootstrap container build
   --init-calib          Create robots/a2/robot_calibration.yaml from .example if absent (never overwrites)
-  --build               Incrementally build nav_interfaces, a2_cmd_vel_bridge, and inspection_hook
+  --build               Incrementally build nav_interfaces, a2_cmd_vel_bridge, inspection_hook, piper_msgs, piper, a2_arm_bridge
   --build-all           Build the full ROS 2 workspace (excluding sw01_ros_control) with -DBUILD_SYSTEM=ROS2
   --push-map PREFIX     Push map set PREFIX.{bin,yaml,pgm} to customer_file/ and map_planner/maps/
   --map-name NAME       Destination map basename for --push-map (default: basename of PREFIX)
@@ -69,6 +71,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --setup-host)
       SETUP_HOST=1
+      shift
+      ;;
+    --with-can)
+      SETUP_CAN=1
       shift
       ;;
     --bootstrap)
@@ -321,6 +327,21 @@ JSON
   ssh -t "${TARGET}" "ONS2_REMOTE_DIR=$(printf '%q' "${REMOTE_DIR}") bash -lc ${ESCAPED_SETUP}"
 fi
 
+if [[ "${SETUP_CAN}" -eq 1 ]]; then
+  echo "[deploy_to_a2] Provisioning PiPER USB-CAN driver & udev rule on ${TARGET} (sudo password may be prompted)..."
+  CAN_SETUP_SCRIPT='
+    set -eo pipefail
+    case "${ONS2_REMOTE_DIR}" in
+      "~") REMOTE_PATH="${HOME}" ;;
+      "~/"*) REMOTE_PATH="${HOME}/${ONS2_REMOTE_DIR#\~/}" ;;
+      *) REMOTE_PATH="${ONS2_REMOTE_DIR}" ;;
+    esac
+    sudo bash "${REMOTE_PATH}/scripts/install_piper_can.sh"
+  '
+  printf -v ESCAPED_CAN_SETUP '%q' "${CAN_SETUP_SCRIPT}"
+  ssh -t "${TARGET}" "ONS2_REMOTE_DIR=$(printf '%q' "${REMOTE_DIR}") bash -lc ${ESCAPED_CAN_SETUP}"
+fi
+
 REMOTE_DOCKER_PREFIX=""
 if [[ "${BOOTSTRAP}" -eq 1 || "${TRIGGER_BUILD}" -eq 1 ]]; then
   REMOTE_DOCKER_OK=$(ssh "${TARGET}" "
@@ -379,7 +400,7 @@ if [[ "${TRIGGER_BUILD}" -eq 1 ]]; then
   if [[ "${BUILD_ALL}" -eq 1 ]]; then
     BUILD_CMD="colcon build --symlink-install --packages-skip sw01_ros_control --cmake-args -DBUILD_SYSTEM=ROS2 -DSIMULATION_MODE=${SIM_MODE}"
   else
-    BUILD_CMD="colcon build --symlink-install --packages-select nav_interfaces a2_cmd_vel_bridge inspection_hook --cmake-args -DSIMULATION_MODE=${SIM_MODE}"
+    BUILD_CMD="colcon build --symlink-install --packages-select nav_interfaces a2_cmd_vel_bridge inspection_hook piper_msgs piper a2_arm_bridge --cmake-args -DSIMULATION_MODE=${SIM_MODE}"
   fi
   BUILD_SCRIPT="set -eo pipefail; source /opt/ros/jazzy/setup.bash; set -u; cd /ws/Odin-Nav-Stack2/ros2_ws; ${BUILD_CMD}"
   printf -v ESCAPED_BUILD '%q' "${BUILD_SCRIPT}"
@@ -388,7 +409,7 @@ if [[ "${TRIGGER_BUILD}" -eq 1 ]]; then
 
   if [[ "${SKIP_VERIFY}" -eq 0 ]]; then
     echo "[deploy_to_a2] Running runtime self-check in ons2_a2_runtime..."
-    VERIFY_SCRIPT='set -eo pipefail; source /opt/ros/jazzy/setup.bash; source /ws/Odin-Nav-Stack2/ros2_ws/install/setup.bash; for pkg in a2_cmd_vel_bridge inspection_hook odin_ros_driver map_planner neupan_ros ons2_bringup mission_manager; do ros2 pkg prefix "${pkg}" >/dev/null || { echo "Missing ROS2 package: ${pkg}" >&2; exit 1; }; done; for bin in /ws/Odin-Nav-Stack2/ros2_ws/install/a2_cmd_vel_bridge/lib/a2_cmd_vel_bridge/a2_cmd_vel_bridge /ws/Odin-Nav-Stack2/ros2_ws/install/odin_ros_driver/lib/odin_ros_driver/host_sdk_sample; do if [[ -x "${bin}" ]] && ldd "${bin}" | grep -q "not found"; then ldd "${bin}" | grep "not found" >&2; exit 1; fi; done; python3 -c "import yaml, numpy, scipy, torch, cv2, neupan, robot_profile"; cd /ws/Odin-Nav-Stack2/ros2_ws; colcon test --packages-select a2_cmd_vel_bridge inspection_hook; colcon test-result --verbose'
+    VERIFY_SCRIPT='set -eo pipefail; source /opt/ros/jazzy/setup.bash; source /ws/Odin-Nav-Stack2/ros2_ws/install/setup.bash; for pkg in a2_cmd_vel_bridge inspection_hook piper_msgs piper a2_arm_bridge odin_ros_driver map_planner neupan_ros ons2_bringup mission_manager; do ros2 pkg prefix "${pkg}" >/dev/null || { echo "Missing ROS2 package: ${pkg}" >&2; exit 1; }; done; for bin in /ws/Odin-Nav-Stack2/ros2_ws/install/a2_cmd_vel_bridge/lib/a2_cmd_vel_bridge/a2_cmd_vel_bridge /ws/Odin-Nav-Stack2/ros2_ws/install/odin_ros_driver/lib/odin_ros_driver/host_sdk_sample; do if [[ -x "${bin}" ]] && ldd "${bin}" | grep -q "not found"; then ldd "${bin}" | grep "not found" >&2; exit 1; fi; done; python3 -c "import yaml, numpy, scipy, torch, cv2, neupan, robot_profile, can, piper_sdk"; cd /ws/Odin-Nav-Stack2/ros2_ws; colcon test --packages-select a2_cmd_vel_bridge inspection_hook a2_arm_bridge; colcon test-result --verbose'
     printf -v ESCAPED_VERIFY '%q' "${VERIFY_SCRIPT}"
     run_remote_docker_cmd "docker exec ons2_a2_runtime bash -lc ${ESCAPED_VERIFY}"
   fi

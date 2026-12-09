@@ -105,6 +105,9 @@ def _post_routes(hub):
         "/api/record/start": lambda req: hub.recorder.start(
             req.get("topics"), name=req.get("name", ""), topic_types=hub.topic_types()),
         "/api/record/stop": lambda req: hub.recorder.stop(),
+        "/api/arm/enable": lambda req: hub.arm.set_enable(bool(req.get("enable", False))),
+        "/api/arm/stop": lambda req: hub.arm.stop(),
+        "/api/arm/command": lambda req: hub.arm.execute_command(req),
     }
 
 

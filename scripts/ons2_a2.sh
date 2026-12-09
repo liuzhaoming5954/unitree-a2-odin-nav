@@ -23,6 +23,9 @@ Launch the Unitree A2 ROS 2 autonomous navigation, inspection, or mapping stack.
 Mode & Stream Options:
   --mapping                    Launch Odin1 SLAM mapping + A2 bridge + Foxglove only
   --with-web                   Also launch rosbridge + web_console
+  --with-arm                   Also launch AgileX PiPER arm bridge (a2_arm_bridge)
+  --can-port=<iface>           PiPER SocketCAN interface name (default: can_piper)
+  --sim-arm                    Run a2_arm_bridge in simulation_mode:=true
   --no-rgb                     Disable Odin1 RGB/DTOF/cloudrender streams in control_command.yaml
   --with-rgb                   Enable Odin1 RGB/DTOF/cloudrender streams in control_command.yaml
   -h, --help                   Show this help message and exit
@@ -41,6 +44,9 @@ EOF
 
 MAPPING_MODE=0
 WITH_WEB_CONSOLE=0
+WITH_ARM=0
+ARM_CAN_PORT=""
+ARM_SIM=""
 ODIN_RGB_MODE=""
 COMMON_ARGS=()
 
@@ -48,6 +54,9 @@ for arg in "$@"; do
   case "$arg" in
     --mapping) MAPPING_MODE=1 ;;
     --with-web) WITH_WEB_CONSOLE=1 ;;
+    --with-arm) WITH_ARM=1 ;;
+    --can-port=*) ARM_CAN_PORT="${arg#*=}" ;;
+    --sim-arm) ARM_SIM="true" ;;
     --no-rgb) ODIN_RGB_MODE="0" ;;
     --with-rgb) ODIN_RGB_MODE="1" ;;
     -h|--help)
@@ -91,6 +100,28 @@ else
 fi
 
 NEUPAN_CONFIG="$(python3 "${REPO_ROOT}/scripts/lib/robot_profile.py" --neupan-config "${ROBOT_PROFILE}")"
+read -r PROFILE_CAN_PORT PROFILE_ARM_GRIPPER PROFILE_ARM_SIM <<< "$(python3 - "${ROBOT_PROFILE}" <<'PY'
+import sys, yaml
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    data = yaml.safe_load(fh) or {}
+arm = data.get("arm") or {}
+can_port = str(arm.get("can_port", "can_piper") or "can_piper")
+gripper = "true" if arm.get("gripper_exist", True) else "false"
+sim = "true" if arm.get("simulation_mode", False) else "false"
+print(can_port, gripper, sim)
+PY
+)"
+ARM_CAN_PORT="${ARM_CAN_PORT:-${PROFILE_CAN_PORT:-can_piper}}"
+ARM_GRIPPER_EXIST="${PROFILE_ARM_GRIPPER:-true}"
+ARM_SIM="${ARM_SIM:-${PROFILE_ARM_SIM:-false}}"
+ARM_LAUNCH_CMD="ros2 launch a2_arm_bridge a2_arm.launch.py can_port:=${ARM_CAN_PORT} gripper_exist:=${ARM_GRIPPER_EXIST} simulation_mode:=${ARM_SIM}"
+start_arm_window_if_enabled() {
+  [[ "${WITH_ARM}" -eq 1 ]] || return 0
+  if [[ "${ARM_SIM}" != "true" ]] && ! ip link show "${ARM_CAN_PORT}" >/dev/null 2>&1; then
+    ons2_log "[WARN] SocketCAN interface '${ARM_CAN_PORT}' not found on host; PiPER driver will stay waiting. Run scripts/install_piper_can.sh on PC3 if needed."
+  fi
+  ons2_start_window "${SESSION}" arm "${ENV_PREFIX} && ${ARM_LAUNCH_CMD} 2>&1 | tee ${LOG_DIR}/arm.log"
+}
 source "${SCRIPT_DIR}/lib/ons2_lib.sh"
 if [[ ${#COMMON_ARGS[@]} -gt 0 ]]; then
   ons2_parse_common_args "${COMMON_ARGS[@]}"
@@ -164,6 +195,7 @@ PY
     "${ENV_PREFIX} && ros2 launch a2_cmd_vel_bridge a2_control.launch.py ${BRIDGE_LAUNCH_ARGS} 2>&1 | tee ${LOG_DIR}/bridge.log"
   ons2_start_window "${SESSION}" foxglove \
     "${ENV_PREFIX} && ros2 run foxglove_bridge foxglove_bridge --ros-args -p port:=8765 -p send_buffer_limit:=200000000 2>&1 | tee ${LOG_DIR}/foxglove.log"
+  start_arm_window_if_enabled
 
   ons2_log "A2 mapping & teleop session started (tmux attach -t ${SESSION})"
   exit 0
@@ -244,6 +276,7 @@ ons2_start_window "${SESSION}" health "${ENV_PREFIX} && python3 ${REPO_ROOT}/ros
 if [[ "${WITH_WEB_CONSOLE}" -eq 1 ]]; then
   ons2_start_window "${SESSION}" web "${ENV_PREFIX} && cd ${REPO_ROOT} && python3 -m web_console.run --port 18090 2>&1 | tee ${LOG_DIR}/web_console.log"
 fi
+start_arm_window_if_enabled
 
 ons2_log "=================================================="
 ons2_log "Unitree A2 stack started"

@@ -21,3 +21,9 @@ bridge:
     # Verify on real A2 via unitree_sdk2 a2_sport_client before enabling climb toggle
     climb_gait_id: 5
     default_gait_id: 3
+
+# Optional PiPER robotic arm overrides (used by scripts/ons2_a2.sh --with-arm)
+# arm:
+#   can_port: can_piper
+#   gripper_exist: true
+#   simulation_mode: false

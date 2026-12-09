@@ -1,0 +1,29 @@
+# Safety & motion parameters for AgileX PiPER arm on Unitree A2
+a2_arm_bridge:
+  ros__parameters:
+    can_port: "can_piper"
+    piper_ns: "/piper"
+    simulation_mode: false
+    control_rate_hz: 50.0
+    state_publish_hz: 10.0
+    feedback_timeout_sec: 2.0
+    max_joint_speed_rad_s: 0.45
+    max_xyz_speed_m_s: 0.12
+    max_gripper_speed_m_s: 0.08
+    max_xyz_step_m: 0.05
+    max_joint_step_rad: 0.25
+    # PiPER mechanical joint limits in radians [min, max] for J1..J6
+    joint_limits_min_rad: [-2.618, 0.0, -2.967, -1.745, -1.220, -2.094]
+    joint_limits_max_rad: [2.618, 3.141, 0.0, 1.745, 1.220, 2.094]
+    gripper_min_m: 0.0
+    gripper_max_m: 0.070
+    # Safe Cartesian workspace box for XYZ incremental jogs [meters]
+    workspace_min_xyz_m: [0.05, -0.50, -0.10]
+    workspace_max_xyz_m: [0.62, 0.50, 0.70]
+    # Calibrate preset joint postures after inspecting physical zero posture on A2
+    presets_json: >
+      [
+        {"name": "stow", "label": "折叠收拢", "joints_rad": [0.0, 0.05, -0.05, 0.0, 0.30, 0.0], "gripper_m": 0.0},
+        {"name": "ready", "label": "作业预备位", "joints_rad": [0.0, 0.85, -1.05, 0.0, 0.45, 0.0], "gripper_m": 0.03},
+        {"name": "zero", "label": "回零位", "joints_rad": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "gripper_m": 0.0}
+      ]

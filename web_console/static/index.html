@@ -206,6 +206,92 @@
       <div class="toast" id="estopToast"></div>
     </div>
 
+    <div class="card" id="armCard">
+      <style>
+        #armCard .arm-meta { font-size: 12px; color: #94a3b8; margin: 4px 0 8px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+        #armCard .arm-sec { margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(148,163,184,0.16); }
+        #armCard .arm-sec-hd { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 12px; color: #cbd5e1; gap: 6px; }
+        #armCard .arm-sec-hd select { font-size: 12px; padding: 2px 6px; }
+        #armCard .arm-row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+        #armCard .arm-row2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+        #armCard .arm-jgrid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+        #armCard .arm-jitem { display: flex; align-items: center; justify-content: space-between; gap: 4px; background: rgba(15,23,42,0.45); border: 1px solid rgba(148,163,184,0.16); border-radius: 6px; padding: 4px 6px; font-size: 12px; }
+        #armCard .arm-jitem .arm-jval { font-family: monospace; color: #e2e8f0; min-width: 48px; text-align: right; }
+        #armCard .arm-jitem button { padding: 3px 8px; min-width: 28px; font-size: 12px; }
+        #armCard .arm-btn-primary { background: #1d4ed8; border-color: #3b82f6; color: #fff; }
+        #armCard .arm-btn-warn { background: #991b1b; border-color: #dc2626; color: #fff; }
+        #armCard .arm-btn-stow { background: #0f766e; border-color: #14b8a6; color: #fff; }
+        #armCard button:disabled { opacity: 0.45; cursor: not-allowed; }
+      </style>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <h3 style="margin:0;">PiPER 机械臂控制</h3>
+        <span class="chip" id="armChip">离线</span>
+      </div>
+      <div class="arm-meta">
+        <span id="armMeta">CAN: can_piper | 等待状态…</span>
+        <span id="armErrText"></span>
+      </div>
+
+      <div class="arm-row3">
+        <button id="armBtnEnable" class="arm-btn-primary" type="button">上使能</button>
+        <button id="armBtnDisable" type="button">失能</button>
+        <button id="armBtnStop" class="arm-btn-warn" type="button">定姿暂停</button>
+      </div>
+
+      <div class="arm-sec">
+        <div class="arm-sec-hd">
+          <span>折叠与预设位置</span>
+        </div>
+        <div class="arm-row3" id="armPresets"></div>
+      </div>
+
+      <div class="arm-sec">
+        <div class="arm-sec-hd">
+          <span>末端 XYZ 点动 <small id="armPoseText" style="color:#94a3b8;font-family:monospace;"></small></span>
+          <select id="armXyzStep" title="XYZ 点动步长">
+            <option value="0.01" selected>步长 1 cm</option>
+            <option value="0.03">步长 3 cm</option>
+            <option value="0.05">步长 5 cm</option>
+          </select>
+        </div>
+        <div class="arm-row3" style="margin-bottom:6px;">
+          <button type="button" class="arm-xyz-btn" data-axis="dx" data-sign="1">X+</button>
+          <button type="button" class="arm-xyz-btn" data-axis="dy" data-sign="1">Y+</button>
+          <button type="button" class="arm-xyz-btn" data-axis="dz" data-sign="1">Z+</button>
+        </div>
+        <div class="arm-row3">
+          <button type="button" class="arm-xyz-btn" data-axis="dx" data-sign="-1">X-</button>
+          <button type="button" class="arm-xyz-btn" data-axis="dy" data-sign="-1">Y-</button>
+          <button type="button" class="arm-xyz-btn" data-axis="dz" data-sign="-1">Z-</button>
+        </div>
+      </div>
+
+      <div class="arm-sec">
+        <div class="arm-sec-hd">
+          <span>关节微调 (J1–J6)</span>
+          <select id="armJointStep" title="关节微调步长">
+            <option value="2">步长 2°</option>
+            <option value="5" selected>步长 5°</option>
+            <option value="10">步长 10°</option>
+          </select>
+        </div>
+        <div class="arm-jgrid" id="armJointGrid"></div>
+      </div>
+
+      <div class="arm-sec">
+        <div class="arm-sec-hd">
+          <span>夹爪开合</span>
+          <span id="armGripperText" style="font-family:monospace;color:#cbd5e1;">0.0 mm</span>
+        </div>
+        <div class="arm-row2">
+          <button id="armBtnGripOpen" type="button">夹爪张开</button>
+          <button id="armBtnGripClose" type="button">夹爪闭合</button>
+        </div>
+      </div>
+
+      <div class="toast" id="armToast"></div>
+    </div>
+
     <div class="card" id="safetyCard">
       <h3>安全监测</h3>
       <div id="alarmText" class="muted">--</div>
@@ -753,6 +839,147 @@
       lastIcErr = ic.last_error; setToast('intercomToast', '播报失败：' + ic.last_error);
     }
     renderPresets(ic.presets);
+    renderArm(S.arm || {});
+  }
+
+  // ---------- piper arm ----------
+  var armPresetKey = '', lastArmErr = '';
+  (function initArmControls() {
+    var grid = $('armJointGrid');
+    if (grid && !grid.children.length) {
+      for (var j = 0; j < 6; j++) {
+        (function (idx) {
+          var row = document.createElement('div');
+          row.className = 'arm-jitem';
+          row.innerHTML = '<span>J' + (idx + 1) + '</span>'
+            + '<span class="arm-jval" id="armJVal' + idx + '">0.0°</span>'
+            + '<span>'
+            + '<button type="button" class="arm-jbtn" data-j="' + idx + '" data-sign="-1">-</button> '
+            + '<button type="button" class="arm-jbtn" data-j="' + idx + '" data-sign="1">+</button>'
+            + '</span>';
+          grid.appendChild(row);
+        })(j);
+      }
+    }
+    function handleArmResp(r) {
+      if (r && r.message) setToast('armToast', (r.ok === false ? '⚠️ ' : '') + r.message);
+      refresh();
+    }
+    function handleArmErr(e) { setToast('armToast', '⚠️ 请求失败：' + e); }
+    $('armBtnEnable').onclick = function () {
+      post('/api/arm/enable', { enable: true }).then(handleArmResp).catch(handleArmErr);
+    };
+    $('armBtnDisable').onclick = function () {
+      if (!window.confirm('⚠️ 机械臂失能将释放电机力矩（无抱闸关节可能下垂）。请确认已「折叠收拢」或做好机械支撑！确定继续吗？')) return;
+      post('/api/arm/enable', { enable: false }).then(handleArmResp).catch(handleArmErr);
+    };
+    $('armBtnStop').onclick = function () {
+      post('/api/arm/stop', {}).then(handleArmResp).catch(handleArmErr);
+    };
+    $('armBtnGripOpen').onclick = function () {
+      post('/api/arm/command', { action: 'gripper', mode: 'open' }).then(handleArmResp).catch(handleArmErr);
+    };
+    $('armBtnGripClose').onclick = function () {
+      post('/api/arm/command', { action: 'gripper', mode: 'close' }).then(handleArmResp).catch(handleArmErr);
+    };
+    document.querySelectorAll('.arm-xyz-btn').forEach(function (btn) {
+      btn.onclick = function () {
+        var step = parseFloat($('armXyzStep').value || '0.01');
+        var sign = parseFloat(btn.getAttribute('data-sign') || '1');
+        var axis = btn.getAttribute('data-axis');
+        var payload = { action: 'jog_xyz', dx: 0.0, dy: 0.0, dz: 0.0 };
+        payload[axis] = step * sign;
+        post('/api/arm/command', payload).then(handleArmResp).catch(handleArmErr);
+      };
+    });
+    document.querySelectorAll('.arm-jbtn').forEach(function (btn) {
+      btn.onclick = function () {
+        var idx = parseInt(btn.getAttribute('data-j'), 10);
+        var sign = parseFloat(btn.getAttribute('data-sign') || '1');
+        var deg = parseFloat($('armJointStep').value || '5');
+        var deltaRad = deg * sign * Math.PI / 180.0;
+        post('/api/arm/command', { action: 'jog_joint', joint: idx, delta_rad: deltaRad })
+          .then(handleArmResp).catch(handleArmErr);
+      };
+    });
+  })();
+
+  function renderArmPresets(presets) {
+    var list = (presets && presets.length) ? presets : [
+      { name: 'stow', label: '折叠收拢' },
+      { name: 'ready', label: '作业预备位' },
+      { name: 'zero', label: '回零位' }
+    ];
+    var key = list.map(function (p) { return p.name + ':' + (p.label || p.name); }).join('|');
+    if (key === armPresetKey) return;
+    armPresetKey = key;
+    var box = $('armPresets');
+    box.innerHTML = '';
+    list.forEach(function (p) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'arm-preset-btn' + (p.name === 'stow' ? ' arm-btn-stow' : '');
+      b.textContent = p.label || p.name;
+      b.onclick = function () {
+        post('/api/arm/command', { action: 'preset', preset: p.name })
+          .then(function (r) {
+            if (r && r.message) setToast('armToast', (r.ok === false ? '⚠️ ' : '') + r.message);
+            refresh();
+          })
+          .catch(function (e) { setToast('armToast', '⚠️ 请求失败：' + e); });
+      };
+      box.appendChild(b);
+    });
+  }
+
+  function renderArm(arm) {
+    renderArmPresets(arm.presets);
+    var online = !!arm.online;
+    var conn = !!arm.connected;
+    var enabled = !!arm.enabled;
+    var estop = !!arm.estop_locked;
+    var chip = $('armChip');
+    if (!online) {
+      chip.textContent = '离线'; chip.className = 'chip';
+    } else if (estop) {
+      chip.textContent = '急停锁定'; chip.className = 'chip bad';
+    } else if (!conn) {
+      chip.textContent = 'CAN 断开 / 未上电'; chip.className = 'chip warn';
+    } else if (arm.busy) {
+      chip.textContent = '运动中'; chip.className = 'chip ok';
+    } else if (enabled) {
+      chip.textContent = arm.simulation_mode ? '已使能(仿真)' : '已使能'; chip.className = 'chip ok';
+    } else {
+      chip.textContent = arm.simulation_mode ? '未使能(仿真)' : '已连接/未使能'; chip.className = 'chip warn';
+    }
+    var canPort = arm.can_port || 'can_piper';
+    $('armMeta').textContent = 'CAN: ' + canPort + (arm.simulation_mode ? ' [SIM]' : '') + (arm.age_sec != null ? ' (' + arm.age_sec + 's)' : '');
+    $('armErrText').textContent = arm.err_code ? ('err=' + arm.err_code) : '';
+
+    var ep = arm.end_pose || {};
+    $('armPoseText').textContent = 'X=' + Number(ep.x || 0).toFixed(3) + ' Y=' + Number(ep.y || 0).toFixed(3) + ' Z=' + Number(ep.z || 0).toFixed(3) + ' m';
+    var jDeg = arm.joints_deg || [0, 0, 0, 0, 0, 0];
+    for (var i = 0; i < 6; i++) {
+      var el = $('armJVal' + i);
+      if (el) el.textContent = Number(jDeg[i] || 0).toFixed(1) + '°';
+    }
+    $('armGripperText').textContent = Number(arm.gripper_mm || 0).toFixed(1) + ' mm';
+
+    var canEnable = online && conn && !estop;
+    var canMotion = online && conn && enabled && !estop;
+    $('armBtnEnable').disabled = !canEnable || enabled;
+    $('armBtnDisable').disabled = !(online && conn && enabled);
+    $('armBtnStop').disabled = !(online && conn);
+    $('armBtnGripOpen').disabled = !canMotion;
+    $('armBtnGripClose').disabled = !canMotion;
+    document.querySelectorAll('#armCard .arm-preset-btn, #armCard .arm-xyz-btn, #armCard .arm-jbtn').forEach(function (b) {
+      b.disabled = !canMotion;
+    });
+
+    if (arm.last_ok === false && arm.last_message && arm.last_message !== lastArmErr) {
+      lastArmErr = arm.last_message;
+      setToast('armToast', '⚠️ ' + arm.last_message);
+    }
   }
   function refresh() {
     return fetch('/api/state', { cache: 'no-store' }).then(readJson)

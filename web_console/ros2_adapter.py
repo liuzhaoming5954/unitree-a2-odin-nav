@@ -46,7 +46,7 @@ def run(args, hub):
     from rclpy.time import Time
     from sensor_msgs.msg import CompressedImage
     from std_msgs.msg import Bool, Empty, String
-    from std_srvs.srv import Trigger
+    from std_srvs.srv import SetBool, Trigger
 
     try:
         from nav_interfaces.msg import MissionStatus, Waypoint
@@ -71,6 +71,7 @@ def run(args, hub):
             self.create_subscription(Twist, args.cmd_vel_topic, self._on_cmd, qos_profile_sensor_data)
             self.create_subscription(String, "/waypoint_manager/system_health", self._on_health,
                                      qos_profile_sensor_data)
+            self.create_subscription(String, "/a2/arm/state", self._on_arm_state, 10)
             if MissionStatus is not None:
                 self.create_subscription(MissionStatus, "/waypoint_manager/status", self._on_status,
                                          qos_profile_sensor_data)
@@ -78,8 +79,11 @@ def run(args, hub):
             self._cmd_pub = self.create_publisher(Twist, args.cmd_vel_topic, 10)
             self._neupan_stop_pub = self.create_publisher(Empty, "/neupan/stop", 10)
             self._estop_pub = self.create_publisher(Bool, "/emergency_stop", 10)
+            self._arm_cmd_pub = self.create_publisher(String, "/a2/arm/command", 10)
 
             self._triggers = {n: self.create_client(Trigger, n, callback_group=self._cb) for n in TRIGGER_SERVICES}
+            self._arm_enable_client = self.create_client(SetBool, "/a2/arm/enable", callback_group=self._cb)
+            self._arm_stop_client = self.create_client(Trigger, "/a2/arm/stop", callback_group=self._cb)
             self._map_client = self.create_client(GetMap, MAP_SERVER_GET_MAP, callback_group=self._cb)
             self._start_client = (self.create_client(StartMission, START_MISSION_SERVICE, callback_group=self._cb)
                                   if StartMission is not None else None)
@@ -195,6 +199,26 @@ def run(args, hub):
                 return False, err
             return bool(res.success), str(res.message)
 
+        def _on_arm_state(self, msg):
+            hub.arm.update_state_json(msg.data)
+
+        def publish_arm_command(self, raw_json):
+            self._arm_cmd_pub.publish(String(data=str(raw_json)))
+
+        def call_arm_enable(self, enable):
+            req = SetBool.Request()
+            req.data = bool(enable)
+            res, err = self._call("/a2/arm/enable", self._arm_enable_client, req, timeout=8.0)
+            if err:
+                return False, err
+            return bool(res.success), str(res.message)
+
+        def call_arm_stop(self):
+            res, err = self._call("/a2/arm/stop", self._arm_stop_client, Trigger.Request(), timeout=2.0)
+            if err:
+                return False, err
+            return bool(res.success), str(res.message)
+
         def start_mission(self, points, loop, temporary):
             if self._start_client is None:
                 return False, "nav_interfaces 未安装，无法下发任务", ""
@@ -229,7 +253,9 @@ def run(args, hub):
         hub.bind(call_trigger=node.call_trigger, publish_cmd_vel=node.publish_cmd_vel,
                  publish_neupan_stop=node.publish_neupan_stop, publish_estop=node.publish_estop,
                  subscribe_image=node.subscribe_image, unsubscribe_image=node.unsubscribe_image,
-                 start_mission=node.start_mission, list_topics=node.list_topics)
+                 start_mission=node.start_mission, list_topics=node.list_topics,
+                 call_arm_enable=node.call_arm_enable, call_arm_stop=node.call_arm_stop,
+                 publish_arm_command=node.publish_arm_command)
         if hub.camera.enabled:
             node.subscribe_image()
         executor = MultiThreadedExecutor(num_threads=4, context=ctx)

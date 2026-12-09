@@ -16,8 +16,9 @@ set -u
 
 log() { echo -e "[ons2_a2_stop] $*"; }
 
-log "1. Stopping A2 bridge with SIGINT (StopMove)"
+log "1. Stopping A2 bridges with SIGINT (StopMove / ArmFreeze)"
 pkill -INT -f "a2_cmd_vel_bridge" 2>/dev/null || true
+pkill -INT -f "a2_arm_bridge" 2>/dev/null || true
 sleep 3
 
 log "2. Closing tmux session ($SESSION)"
@@ -28,7 +29,7 @@ else
 fi
 
 log "3. Force killing residual processes"
-for pat in a2_cmd_vel_bridge mock_inspection_node neupan_action_node neupan_node \
+for pat in a2_cmd_vel_bridge a2_arm_bridge piper_single_ctrl mock_inspection_node neupan_action_node neupan_node \
            mission_manager atomic_move map_planner sliding_map \
            pointcloud_to_laserscan scan_temporal_filter \
            odin_slam_temporal_filter odin_cloud_temporal_filter \
@@ -43,7 +44,7 @@ pkill -9 -f "ros2 launch ${REPO_ROOT}" 2>/dev/null || true
 sleep 2
 
 log "4. Final verification"
-LEFT=$(pgrep -a -f "a2_cmd_vel_bridge|mock_inspection_node|neupan_action_node|neupan_node|mission_manager|atomic_move|map_planner|sliding_map|pointcloud_to_laserscan|scan_temporal_filter|odin_slam_temporal_filter|odin_cloud_temporal_filter|nav2_map_server|waypoint_goal_bridge|rosbridge_server|rosbridge_websocket|foxglove_bridge|odin_ros_driver|host_sdk_sample|mock_odin_driver" 2>/dev/null \
+LEFT=$(pgrep -a -f "a2_cmd_vel_bridge|a2_arm_bridge|piper_single_ctrl|mock_inspection_node|neupan_action_node|neupan_node|mission_manager|atomic_move|map_planner|sliding_map|pointcloud_to_laserscan|scan_temporal_filter|odin_slam_temporal_filter|odin_cloud_temporal_filter|nav2_map_server|waypoint_goal_bridge|rosbridge_server|rosbridge_websocket|foxglove_bridge|odin_ros_driver|host_sdk_sample|mock_odin_driver" 2>/dev/null \
        | grep -vE "ons2_a2_stop|$$" || true)
 if [[ -z "$LEFT" ]]; then
   log "   [OK] All processes cleaned up"
