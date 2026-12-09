@@ -5,8 +5,8 @@ import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
-DEFAULT_JOINT_MIN_RAD: Tuple[float, ...] = (-2.618, 0.0, -2.967, -1.745, -1.220, -2.094)
-DEFAULT_JOINT_MAX_RAD: Tuple[float, ...] = (2.618, 3.141, 0.0, 1.745, 1.220, 2.094)
+DEFAULT_JOINT_MIN_RAD: Tuple[float, ...] = (-2.618, 0.0, -2.967, -1.553, -1.553, -2.967)
+DEFAULT_JOINT_MAX_RAD: Tuple[float, ...] = (2.618, 3.141, 0.0, 1.553, 1.553, 2.967)
 DEFAULT_WORKSPACE_MIN_M: Tuple[float, float, float] = (0.05, -0.50, -0.10)
 DEFAULT_WORKSPACE_MAX_M: Tuple[float, float, float] = (0.62, 0.50, 0.70)
 

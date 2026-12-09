@@ -12,9 +12,9 @@ a2_arm_bridge:
     max_gripper_speed_m_s: 0.08
     max_xyz_step_m: 0.05
     max_joint_step_rad: 0.25
-    # PiPER mechanical joint limits in radians [min, max] for J1..J6
-    joint_limits_min_rad: [-2.618, 0.0, -2.967, -1.745, -1.220, -2.094]
-    joint_limits_max_rad: [2.618, 3.141, 0.0, 1.745, 1.220, 2.094]
+    # PiPER-X (S-V1.9-1) firmware joint limits in radians [min, max] for J1..J6
+    joint_limits_min_rad: [-2.618, 0.0, -2.967, -1.553, -1.553, -2.967]
+    joint_limits_max_rad: [2.618, 3.141, 0.0, 1.553, 1.553, 2.967]
     gripper_min_m: 0.0
     gripper_max_m: 0.070
     # Safe Cartesian workspace box for XYZ incremental jogs [meters]
