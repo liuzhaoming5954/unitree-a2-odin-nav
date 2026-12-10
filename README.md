@@ -15,9 +15,9 @@
 
 ---
 
-## 二、现场工程师标准拉取流程（国内推荐走 Gitee）
+## 二、现场工程师标准拉取流程（在现场工程师笔记本/运维主机拉取）
 
-只需拉取默认分支 `feat/unitree-a2`、初始化必需的 ROS 2 驱动子模块 `ros2_ws/src/odin_ros_driver`，并同级拉取 `unitree_sdk2`：
+**不要直接拉在每台机器狗 PC3 上**（避免污染现场标定与地图资产，或留存 `.git/` 凭据）。在工程师自己的部署笔记本上拉取一次默认分支 `feat/unitree-a2`、驱动子模块 `ros2_ws/src/odin_ros_driver` 与同级 `unitree_sdk2`：
 
 ```bash
 # 方式 A：国内现场（全程 Gitee，无需访问 GitHub）
@@ -33,24 +33,56 @@ git clone --depth 1 https://gitee.com/yangrui7520/unitree_sdk2.git unitree_sdk2
 
 ---
 
-## 三、新机器狗一键初始化、分发地图与启停
+## 三、新机器狗初始化、离线镜像复用、纯底盘遥控测试与启停
 
-1. **硬件与网络检查**：
+1. **硬件、免密 SSH 与网络检查**：
    - ODIN1 必须采用**带锁紧螺丝的 USB 3.0 Type-C 线缆**接入 PC3 并固定线束应力，`lsusb -t` 为 `5000M`；
-   - 如选配 **PiPER / PiPER-X 机械臂**，将 USB-CAN 模块（`1d50:606f`）接入 PC3 并部署 `--with-can`（映射为 `can_piper` @ `1 Mbps`，与 Jetson 板载 `can0` 隔离）；
-   - PC3 确认 `br0`（`192.168.123.164/24`）可通 PC1（`192.168.123.161`），并配置免密 SSH 到 `unitree@<DOG_IP>`。
-2. **新狗初始化与编译自检**：
+   - 如选配 **PiPER / PiPER-X 机械臂**，将 USB-CAN 模块（`1d50:606f`）接入 PC3（映射为 `can_piper` @ `1 Mbps`，与 Jetson 板载 `can0` 隔离）；
+   - 在笔记本先配免密登录并确认 PC3 内网互通：`ssh-copy-id unitree@<DOG_IP>`，确认 `br0`（`192.168.123.164/24`）可 ping 通 `192.168.123.161`。
+
+2. **新狗初始化与编译自检（联网在线 / 无外网离线二选一）**：
+   - **方式 A：PC3 可联网在线构建**：
+     ```bash
+     cd Odin-Nav-Stack2
+     ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --setup-host --bootstrap
+     # 若选配 PiPER 机械臂再追加 --with-can（注意不加方括号）；如拉取基础镜像受限可加 --base-image <MIRROR_IMAGE>
+     ```
+     *(若报 `proxyconnect tcp: dial tcp 127.0.0.1:7897: connect: connection refused`，说明目标 PC3 存在未运行的 Clash 残留代理，用 `ssh -t` 检查 `/etc/systemd/system/docker.service.d/`、`~/.docker/config.json` 与 `/etc/docker/daemon.json` 清理后重启 `docker`，或改用下面方式 B。)*
+   - **方式 B：PC3 无外网 / 离线批量复制（推荐从已部署好的源狗导出镜像 `ons2-a2:jazzy-arm64`）**：
+     ```bash
+     # 1) 在源机器狗（如 192.168.1.4）导出镜像（自动固化容器中后装的 Python 依赖）
+     ssh unitree@192.168.1.4 '
+       if ! docker run --rm ons2-a2:jazzy-arm64 python3 -c "import can, piper_sdk" >/dev/null 2>&1; then
+         docker commit ons2_a2_runtime ons2-a2:jazzy-arm64
+       fi
+       docker save ons2-a2:jazzy-arm64 | gzip > ~/ons2-a2-arm64.tar.gz
+     '
+     # (若新狗接 PiPER 机械臂且无外网，一并拷出源机 ~/gs_usb_build/gs_usb.c 至新狗 ~/gs_usb_build/ 与 /root/gs_usb_build/)
+
+     # 2) 将镜像拷至新狗后导入（标签须为 ons2-a2:jazzy-arm64）
+     ssh -t unitree@<DOG_IP> 'gunzip -c ~/ons2-a2-arm64.tar.gz | sudo docker load && sudo docker images ons2-a2:jazzy-arm64 && rm -f ~/ons2-a2-arm64.tar.gz'
+
+     # 3) 在笔记本执行离线初始化与全量编译自检（勿传 --bootstrap，改用 --init-calib --build-all）
+     cd Odin-Nav-Stack2
+     ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --setup-host --init-calib --build-all
+     # 接有机械臂再追加 --with-can
+     ```
+
+3. **未接机械臂时先测试机器狗底盘遥控运动**（安全原则：`stand_on_start: false`，先用物理遥控器让狗站立并留出净空）：
    ```bash
-   cd Odin-Nav-Stack2
-   ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --setup-host --bootstrap [--with-can]
+   # 未接 ODIN1 雷达可加 --mock-odin；接了 ODIN1 用 --no-rgb 降载，同时在 ons2_a2 会话里起 web_console
+   ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "
+     cd /ws/Odin-Nav-Stack2 &&      bash scripts/ons2_a2.sh --mapping --no-rgb &&      tmux new-window -t ons2_a2 -n web "source /opt/ros/jazzy/setup.bash && source /ws/Odin-Nav-Stack2/ros2_ws/install/setup.bash && export ROS_DOMAIN_ID=98 RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST && unset CYCLONEDDS_URI && export PYTHONPATH=/ws/Odin-Nav-Stack2/scripts/lib:/ws/Odin-Nav-Stack2/NeuPAN:/ws/Odin-Nav-Stack2:\\${PYTHONPATH:-} && cd /ws/Odin-Nav-Stack2 && python3 -m web_console.run --port 18090 2>&1 | tee ~/a2_logs/web_console.log"
+   "'
    ```
-   （如拉取基础 ROS 2 镜像受限可附加 `--base-image <MIRROR_IMAGE>`）
-3. **分发地图并启停**（默认 `stand_on_start: false`、`auto_enable: false`，启动前请先用物理遥控器确认机器狗已站立平衡、机械臂周围净空）：
+   浏览器打开 `http://<DOG_IP>:18090`（此时机械臂卡片保持离线禁用）→ 点击 **「开启人工接管」** → 调小线/角速度并用 `W/S/A/D/Q/E` 测试前后、横移与转向及 `0.4 s` 松手停稳；物理遥控器始终保留最高优先级。
+
+4. **分发地图、启动巡检与安全停机**：
    ```bash
    ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --skip-code --push-map <本地地图前缀> --map-name <MAP_NAME>
 
-   # 启动自主巡检（关闭 RGB/DTOF 降载 + 开启 Web 控制台 https://<DOG_IP>:18090；加 --with-arm 启用机械臂控制）
-   ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2.sh --map=<MAP_NAME> --no-rgb --with-web [--with-arm]"'
+   # 启动自主巡检（关闭 RGB/DTOF 降载 + 开启 Web 控制台 https://<DOG_IP>:18090；接机械臂加 --with-arm）
+   ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2.sh --map=<MAP_NAME> --no-rgb --with-web"'
 
    # 安全停机（发送 SIGINT 触发底盘 StopMove 与机械臂定姿冻结，并清理节点）
    ssh unitree@<DOG_IP> 'docker exec ons2_a2_runtime bash -lc "cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2_stop.sh"'
