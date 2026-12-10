@@ -72,7 +72,9 @@ git clone --depth 1 https://gitee.com/yangrui7520/unitree_sdk2.git unitree_sdk2
    ```bash
    # 未接 ODIN1 雷达可加 --mock-odin；接了 ODIN1 用 --no-rgb 降载，同时在 ons2_a2 会话里起 web_console
    ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "
-     cd /ws/Odin-Nav-Stack2 &&      bash scripts/ons2_a2.sh --mapping --no-rgb &&      tmux new-window -t ons2_a2 -n web "source /opt/ros/jazzy/setup.bash && source /ws/Odin-Nav-Stack2/ros2_ws/install/setup.bash && export ROS_DOMAIN_ID=98 RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST && unset CYCLONEDDS_URI && export PYTHONPATH=/ws/Odin-Nav-Stack2/scripts/lib:/ws/Odin-Nav-Stack2/NeuPAN:/ws/Odin-Nav-Stack2:\\${PYTHONPATH:-} && cd /ws/Odin-Nav-Stack2 && python3 -m web_console.run --port 18090 2>&1 | tee ~/a2_logs/web_console.log"
+     cd /ws/Odin-Nav-Stack2 && \
+     bash scripts/ons2_a2.sh --mapping --no-rgb && \
+     tmux new-window -t ons2_a2 -n web \"source /opt/ros/jazzy/setup.bash && source /ws/Odin-Nav-Stack2/ros2_ws/install/setup.bash && export ROS_DOMAIN_ID=98 RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST && unset CYCLONEDDS_URI && export PYTHONPATH=/ws/Odin-Nav-Stack2/scripts/lib:/ws/Odin-Nav-Stack2/NeuPAN:/ws/Odin-Nav-Stack2:\\\${PYTHONPATH:-} && cd /ws/Odin-Nav-Stack2 && python3 -m web_console.run --port 18090 2>&1 | tee ~/a2_logs/web_console.log\"
    "'
    ```
    浏览器打开 `http://<DOG_IP>:18090`（此时机械臂卡片保持离线禁用）→ 点击 **「开启人工接管」** → 调小线/角速度并用 `W/S/A/D/Q/E` 测试前后、横移与转向及 `0.4 s` 松手停稳；物理遥控器始终保留最高优先级。
@@ -81,7 +83,7 @@ git clone --depth 1 https://gitee.com/yangrui7520/unitree_sdk2.git unitree_sdk2
    ```bash
    ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --skip-code --push-map <本地地图前缀> --map-name <MAP_NAME>
 
-   # 启动自主巡检（关闭 RGB/DTOF 降载 + 开启 Web 控制台 https://<DOG_IP>:18090；接机械臂加 --with-arm）
+   # 启动自主巡检（关闭 RGB/DTOF 降载 + 开启 Web 控制台 http://<DOG_IP>:18090；接机械臂加 --with-arm）
    ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2.sh --map=<MAP_NAME> --no-rgb --with-web"'
 
    # 安全停机（发送 SIGINT 触发底盘 StopMove 与机械臂定姿冻结，并清理节点）
