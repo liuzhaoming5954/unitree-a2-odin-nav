@@ -126,6 +126,7 @@ ALLOWED_PREFIXES = (
 ALLOWED_EXACT = {
     "scripts/ons2_a2.sh",
     "scripts/ons2_a2_stop.sh",
+    "scripts/ons2_a2_web.sh",
     "scripts/deploy_to_a2.sh",
     "scripts/install_odin_udev.sh",
     "scripts/install_piper_can.sh",
@@ -222,6 +223,7 @@ scan_roots = [
 scan_files = [
     repo_root / "scripts" / "ons2_a2.sh",
     repo_root / "scripts" / "ons2_a2_stop.sh",
+    repo_root / "scripts" / "ons2_a2_web.sh",
     repo_root / "scripts" / "deploy_to_a2.sh",
     repo_root / "scripts" / "install_odin_udev.sh",
     repo_root / "scripts" / "install_piper_can.sh",
@@ -324,6 +326,12 @@ for req_stop in ("a2_cmd_vel_bridge", "a2_arm_bridge", "piper_single_ctrl"):
     if req_stop not in stop_text:
         errors.append(f"scripts/ons2_a2_stop.sh: missing cleanup target '{req_stop}'")
 
+# Verify the web console launcher delegates bring-up/teardown to the shared start/stop scripts
+web_text = (repo_root / "scripts" / "ons2_a2_web.sh").read_text(encoding="utf-8")
+for req_web in ('"${REPO_ROOT}/scripts/ons2_a2.sh"', '"${REPO_ROOT}/scripts/ons2_a2_stop.sh"', "--with-web"):
+    if req_web not in web_text:
+        errors.append(f"scripts/ons2_a2_web.sh: missing required delegation '{req_web}'")
+
 # Verify deploy_to_a2.sh keeps mandatory field-asset rsync exclusions
 deploy_text = (repo_root / "scripts" / "deploy_to_a2.sh").read_text(encoding="utf-8")
 for req_excl in (
@@ -375,6 +383,7 @@ check_scripts_and_yaml() {
   local scripts=(
     "${REPO_ROOT}/scripts/ons2_a2.sh"
     "${REPO_ROOT}/scripts/ons2_a2_stop.sh"
+    "${REPO_ROOT}/scripts/ons2_a2_web.sh"
     "${REPO_ROOT}/scripts/deploy_to_a2.sh"
     "${REPO_ROOT}/scripts/install_odin_udev.sh"
     "${REPO_ROOT}/scripts/install_piper_can.sh"
@@ -397,6 +406,12 @@ check_scripts_and_yaml() {
   if [[ -e "${tmp_help_dir}" ]]; then
     rm -rf "${tmp_help_dir}"
     fail "ons2_a2.sh --help must not create A2_LOG_DIR"
+  fi
+
+  A2_LOG_DIR="${tmp_help_dir}" "${REPO_ROOT}/scripts/ons2_a2_web.sh" --help >/dev/null || fail "ons2_a2_web.sh --help failed"
+  if [[ -e "${tmp_help_dir}" ]]; then
+    rm -rf "${tmp_help_dir}"
+    fail "ons2_a2_web.sh --help must not create A2_LOG_DIR"
   fi
 
   local ons2_help deploy_help

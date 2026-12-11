@@ -22,7 +22,7 @@ Launch the Unitree A2 ROS 2 autonomous navigation, inspection, or mapping stack.
 
 Mode & Stream Options:
   --mapping                    Launch Odin1 SLAM mapping + A2 bridge + Foxglove only
-  --with-web                   Also launch rosbridge + web_console
+  --with-web                   Also launch web_console (:18090); rosbridge too in navigation mode
   --with-arm                   Also launch AgileX PiPER arm bridge (a2_arm_bridge)
   --can-port=<iface>           PiPER SocketCAN interface name (default: can_piper)
   --sim-arm                    Run a2_arm_bridge in simulation_mode:=true
@@ -122,6 +122,10 @@ start_arm_window_if_enabled() {
   fi
   ons2_start_window "${SESSION}" arm "${ENV_PREFIX} && ${ARM_LAUNCH_CMD} 2>&1 | tee ${LOG_DIR}/arm.log"
 }
+start_web_window_if_enabled() {
+  [[ "${WITH_WEB_CONSOLE}" -eq 1 ]] || return 0
+  ons2_start_window "${SESSION}" web "${ENV_PREFIX} && cd ${REPO_ROOT} && python3 -m web_console.run --port 18090 2>&1 | tee ${LOG_DIR}/web_console.log"
+}
 source "${SCRIPT_DIR}/lib/ons2_lib.sh"
 if [[ ${#COMMON_ARGS[@]} -gt 0 ]]; then
   ons2_parse_common_args "${COMMON_ARGS[@]}"
@@ -195,6 +199,7 @@ PY
     "${ENV_PREFIX} && ros2 launch a2_cmd_vel_bridge a2_control.launch.py ${BRIDGE_LAUNCH_ARGS} 2>&1 | tee ${LOG_DIR}/bridge.log"
   ons2_start_window "${SESSION}" foxglove \
     "${ENV_PREFIX} && ros2 run foxglove_bridge foxglove_bridge --ros-args -p port:=8765 -p send_buffer_limit:=200000000 2>&1 | tee ${LOG_DIR}/foxglove.log"
+  start_web_window_if_enabled
   start_arm_window_if_enabled
 
   ons2_log "A2 mapping & teleop session started (tmux attach -t ${SESSION})"
@@ -273,9 +278,7 @@ ons2_start_window "${SESSION}" rosbridge "${ENV_PREFIX} && ros2 run rosbridge_se
 ons2_start_window "${SESSION}" foxglove "${ENV_PREFIX} && ros2 run foxglove_bridge foxglove_bridge --ros-args -p port:=8765 -p send_buffer_limit:=200000000 2>&1 | tee ${LOG_DIR}/foxglove.log"
 ons2_start_window "${SESSION}" health "${ENV_PREFIX} && python3 ${REPO_ROOT}/ros2_ws/scripts/node_health_monitor.py 2>&1 | tee ${LOG_DIR}/health.log"
 
-if [[ "${WITH_WEB_CONSOLE}" -eq 1 ]]; then
-  ons2_start_window "${SESSION}" web "${ENV_PREFIX} && cd ${REPO_ROOT} && python3 -m web_console.run --port 18090 2>&1 | tee ${LOG_DIR}/web_console.log"
-fi
+start_web_window_if_enabled
 start_arm_window_if_enabled
 
 ons2_log "=================================================="
