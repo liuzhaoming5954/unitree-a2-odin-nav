@@ -388,9 +388,30 @@ bridge:
   ```bash
   ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --skip-code --push-map <本地地图前缀> --map-name <MAP_NAME>
   ```
-- **步骤 4：上机启动（纯底盘遥控测试 / 自主巡检）与安全停机**（启动前先用宇树物理遥控器让机器狗站立且保持周围净空；默认 `stand_on_start: false`、`auto_enable: false`）：
+- **步骤 4：上机启动控制服务与 Web 控制台（机械臂单测 / 底盘遥控 / 自主巡检）与安全停机**（默认 `stand_on_start: false`、`auto_enable: false`；涉及底盘运动前先用宇树物理遥控器让机器狗站立且保持周围净空）：
   ```bash
-  # 4A) 仅测试机器狗底盘遥控运动（不接机械臂，可不插 PiPER；若暂未接 ODIN1 可把 --no-rgb 改为 --mock-odin）：
+  # 预检与清场（切换模式前执行；如已登录 PC3 本机可去掉外层 ssh）
+  ssh unitree@<DOG_IP> 'candump -n 10 can_piper'   # 仅接通 PiPER 且已上电时执行：确认 CAN 报文正常输出
+  ssh unitree@<DOG_IP> 'docker exec ons2_a2_runtime bash -lc "cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2_stop.sh"'
+  # 若提示容器 ons2_a2_runtime 未运行，先拉起容器：
+  # ssh unitree@<DOG_IP> 'cd ~/Odin-Nav-Stack2 && A2_IMAGE_ARCH=arm64 docker compose -f docker/a2/docker-compose.a2.yml up -d --no-build'
+
+  # 4A) 仅启动 PiPER 机械臂 + Web 控制台（不启底盘与 ODIN1，首次单测机械臂推荐）：
+  ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "
+    source /opt/ros/jazzy/setup.bash && \
+    source /ws/Odin-Nav-Stack2/ros2_ws/install/setup.bash && \
+    export ROS_DOMAIN_ID=98 RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST && \
+    unset CYCLONEDDS_URI && \
+    export PYTHONPATH=/ws/Odin-Nav-Stack2/scripts/lib:/ws/Odin-Nav-Stack2/NeuPAN:/ws/Odin-Nav-Stack2:\${PYTHONPATH:-} && \
+    cd /ws/Odin-Nav-Stack2 && \
+    mkdir -p ~/a2_logs && \
+    tmux new-session -d -s ons2_a2 '\''ros2 launch a2_arm_bridge a2_arm.launch.py 2>&1 | tee ~/a2_logs/arm.log'\'' && \
+    tmux new-window -t ons2_a2 -n web '\''python3 -m web_console.run --port 18090 2>&1 | tee ~/a2_logs/web_console.log'\''
+  "'
+  # 核查日志：ssh unitree@<DOG_IP> 'docker exec ons2_a2_runtime bash -lc "tail -n 20 ~/a2_logs/arm.log ~/a2_logs/web_console.log"'
+  # 打开 http://<DOG_IP>:18090 ->「PiPER 机械臂控制」卡片 -> 确认净空后点击「上使能」-> 小步长测试「关节微调 (J1–J6)」「末端 XYZ 点动」「折叠收拢」「夹爪张开/闭合」；去使能前请先「折叠收拢」或做好支撑
+
+  # 4B) 底盘遥控 / 建图模式 + Web 控制台（若暂未接 ODIN1 可把 --no-rgb 改为 --mock-odin；同时联调 PiPER 机械臂时在 --no-rgb 后追加 --with-arm，不写方括号）：
   ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "
     cd /ws/Odin-Nav-Stack2 && \
     bash scripts/ons2_a2.sh --mapping --no-rgb && \
@@ -398,10 +419,10 @@ bridge:
   "'
   # 打开 http://<DOG_IP>:18090 -> 点击「开启人工接管」-> 低速点动 W/S/A/D/Q/E 验证方向与 0.4s 看门狗停稳
 
-  # 4B) 启动完整自主巡检导航（关闭 RGB/DTOF 降载，并开启 Web 控制台 http://<DOG_IP>:18090；接机械臂时追加 --with-arm）：
+  # 4C) 启动完整自主巡检导航 + Web 控制台（关闭 RGB/DTOF 降载；接机械臂时追加 --with-arm）：
   # ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2.sh --map=<MAP_NAME> --no-rgb --with-web"'
 
-  # 4C) 安全停机（发送 SIGINT 触发底盘 StopMove 与机械臂定姿冻结，并清理后台节点）
+  # 4D) 安全停机（发送 SIGINT 触发底盘 StopMove 与机械臂定姿冻结，并清理后台节点）
   ssh unitree@<DOG_IP> 'docker exec ons2_a2_runtime bash -lc "cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2_stop.sh"'
   ```
 
@@ -444,7 +465,7 @@ bridge:
    - **C. 兜底说明（若无现场笔记本、直接在 PC3 本机操作）**：仅在能确保不混淆现场资产时，才直接在 PC3 `~/` 下执行 `git clone`，并**跳过 `deploy_to_a2.sh`**，手动运行 `sudo bash scripts/install_odin_udev.sh`（按需 `install_piper_can.sh`）、`cp -n robots/a2/robot_calibration.yaml.example robots/a2/robot_calibration.yaml`、`A2_IMAGE_ARCH=arm64 docker compose -f docker/a2/docker-compose.a2.yml up -d [--build]` 与容器内 `colcon build --packages-skip sw01_ros_control`。
 3. **无机械臂时的纯底盘遥控测试与验证流程（新狗上线首测推荐）**：
    - 先确认 `ssh unitree@<DOG_IP> 'ip -br a | grep 192.168.123 && ping -c 2 -W 1 192.168.123.161'` 互通，并用物理遥控器使机器狗站立，周围留出净空；
-   - 按步骤 4A 启动（无 ODIN1 用 `--mapping --mock-odin`，有 ODIN1 用 `--mapping --no-rgb`，并在 `ons2_a2` 会话内附加 `web` 窗口运行 `web_console` `:18090`），检查 `docker exec ons2_a2_runtime tail -n 20 ~/a2_logs/bridge.log` 确认无异常；
+   - 按步骤 4B 启动（无 ODIN1 用 `--mapping --mock-odin`，有 ODIN1 用 `--mapping --no-rgb`，并在 `ons2_a2` 会话内附加 `web` 窗口运行 `web_console` `:18090`），检查 `docker exec ons2_a2_runtime tail -n 20 ~/a2_logs/bridge.log` 确认无异常；
    - 浏览器访问 `http://<DOG_IP>:18090`（机械臂卡片呈离线禁用态，不干扰底盘），点击 **「开启人工接管」**，调小速度用 `W/S/A/D/Q/E` 点动确认前进/横移/转向方向与 `0.4 s` 看门狗停稳及物理遥控器优先权，测完执行 `bash scripts/ons2_a2_stop.sh`。
 4. **分发地图资产与复核单狗外参**：
    - 从本机或已测绘资产向目标机器狗推送地图集（`.bin` -> `customer_file/`，`.yaml/.pgm` -> `ros2_ws/src/map_planner/maps/`；若使用 `--map-name` 改名，自动同步改写 `.yaml` 中 `image:` 字段）：
@@ -471,8 +492,8 @@ docker exec -it ons2_a2_runtime bash -lc "
   cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2.sh --map=<NAME> --no-rgb --with-web --with-arm
 "
 
-# 如仅需单测 PiPER 机械臂与 Web 控制台（不启底盘/ODIN1）：
-# docker exec -d ons2_a2_runtime bash -lc "source /opt/ros/jazzy/setup.bash && source /ws/Odin-Nav-Stack2/ros2_ws/install/setup.bash && export ROS_DOMAIN_ID=98 RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST && unset CYCLONEDDS_URI && export PYTHONPATH=/ws/Odin-Nav-Stack2/scripts/lib:/ws/Odin-Nav-Stack2/NeuPAN:/ws/Odin-Nav-Stack2:\${PYTHONPATH:-} && cd /ws/Odin-Nav-Stack2 && tmux new-session -d -s ons2_a2 'ros2 launch a2_arm_bridge a2_arm.launch.py' && tmux new-window -t ons2_a2 -n web 'python3 -m web_console.run --port 18090'"
+# 如已在 PC3 本机终端仅单测 PiPER 机械臂与 Web 控制台（见上方步骤 4A 远程完整写法，不启底盘/ODIN1）：
+# docker exec -d ons2_a2_runtime bash -lc "source /opt/ros/jazzy/setup.bash && source /ws/Odin-Nav-Stack2/ros2_ws/install/setup.bash && export ROS_DOMAIN_ID=98 RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST && unset CYCLONEDDS_URI && export PYTHONPATH=/ws/Odin-Nav-Stack2/scripts/lib:/ws/Odin-Nav-Stack2/NeuPAN:/ws/Odin-Nav-Stack2:\${PYTHONPATH:-} && cd /ws/Odin-Nav-Stack2 && mkdir -p ~/a2_logs && tmux new-session -d -s ons2_a2 'ros2 launch a2_arm_bridge a2_arm.launch.py 2>&1 | tee ~/a2_logs/arm.log' && tmux new-window -t ons2_a2 -n web 'python3 -m web_console.run --port 18090 2>&1 | tee ~/a2_logs/web_console.log'"
 ```
 
 #### 3. GitHub 主仓 + Gitee 镜像双仓同步维护（`sync_a2_remotes.sh`）
