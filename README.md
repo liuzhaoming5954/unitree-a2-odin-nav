@@ -33,7 +33,7 @@ git clone --depth 1 https://gitee.com/yangrui7520/unitree_sdk2.git unitree_sdk2
 
 ---
 
-## 三、新机器狗初始化、离线镜像复用、纯底盘遥控测试与启停
+## 三、新机器狗初始化、离线镜像复用、控制服务与 Web 控制台启停
 
 1. **硬件、免密 SSH 与网络检查**：
    - ODIN1 必须采用**带锁紧螺丝的 USB 3.0 Type-C 线缆**接入 PC3 并固定线束应力，`lsusb -t` 为 `5000M`；
@@ -68,18 +68,45 @@ git clone --depth 1 https://gitee.com/yangrui7520/unitree_sdk2.git unitree_sdk2
      # 接有机械臂再追加 --with-can
      ```
 
-3. **未接机械臂时先测试机器狗底盘遥控运动**（安全原则：`stand_on_start: false`，先用物理遥控器让狗站立并留出净空）：
-   ```bash
-   # 未接 ODIN1 雷达可加 --mock-odin；接了 ODIN1 用 --no-rgb 降载，同时在 ons2_a2 会话里起 web_console
-   ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "
-     cd /ws/Odin-Nav-Stack2 && \
-     bash scripts/ons2_a2.sh --mapping --no-rgb && \
-     tmux new-window -t ons2_a2 -n web \"source /opt/ros/jazzy/setup.bash && source /ws/Odin-Nav-Stack2/ros2_ws/install/setup.bash && export ROS_DOMAIN_ID=98 RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST && unset CYCLONEDDS_URI && export PYTHONPATH=/ws/Odin-Nav-Stack2/scripts/lib:/ws/Odin-Nav-Stack2/NeuPAN:/ws/Odin-Nav-Stack2:\\\${PYTHONPATH:-} && cd /ws/Odin-Nav-Stack2 && python3 -m web_console.run --port 18090 2>&1 | tee ~/a2_logs/web_console.log\"
-   "'
-   ```
-   浏览器打开 `http://<DOG_IP>:18090`（此时机械臂卡片保持离线禁用）→ 点击 **「开启人工接管」** → 调小线/角速度并用 `W/S/A/D/Q/E` 测试前后、横移与转向及 `0.4 s` 松手停稳；物理遥控器始终保留最高优先级。
+3. **启动控制服务与 Web 控制台（先清场后按场景启动）**（安全原则：`stand_on_start: false`、`auto_enable: false`；涉及底盘运动前先用物理遥控器让狗站立并留出净空）：
+   - **先做总线检查与旧会话清理**（如已在 PC3 本机终端，可去掉外层 `ssh unitree@<DOG_IP> '...'`）：
+     ```bash
+     # 若接了 PiPER 机械臂且已上电，先确认总线有 CAN 反馈帧（看到报文即可 Ctrl+C 或等满 10 帧退出）
+     ssh unitree@<DOG_IP> 'candump -n 10 can_piper'
 
-4. **分发地图、启动巡检与安全停机**：
+     # 清理可能残留的旧 ons2_a2 会话
+     ssh unitree@<DOG_IP> 'docker exec ons2_a2_runtime bash -lc "cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2_stop.sh"'
+     # 若提示容器未运行，先拉起容器：
+     # ssh unitree@<DOG_IP> 'cd ~/Odin-Nav-Stack2 && A2_IMAGE_ARCH=arm64 docker compose -f docker/a2/docker-compose.a2.yml up -d --no-build'
+     ```
+   - **3A) 仅启动 PiPER 机械臂 + Web 控制台**（不启底盘与 ODIN1，首次单测机械臂推荐）：
+     ```bash
+     ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "
+       source /opt/ros/jazzy/setup.bash && \
+       source /ws/Odin-Nav-Stack2/ros2_ws/install/setup.bash && \
+       export ROS_DOMAIN_ID=98 RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST && \
+       unset CYCLONEDDS_URI && \
+       export PYTHONPATH=/ws/Odin-Nav-Stack2/scripts/lib:/ws/Odin-Nav-Stack2/NeuPAN:/ws/Odin-Nav-Stack2:\${PYTHONPATH:-} && \
+       cd /ws/Odin-Nav-Stack2 && \
+       mkdir -p ~/a2_logs && \
+       tmux new-session -d -s ons2_a2 '\''ros2 launch a2_arm_bridge a2_arm.launch.py 2>&1 | tee ~/a2_logs/arm.log'\'' && \
+       tmux new-window -t ons2_a2 -n web '\''python3 -m web_console.run --port 18090 2>&1 | tee ~/a2_logs/web_console.log'\''
+     "'
+     # 查验启动日志：
+     ssh unitree@<DOG_IP> 'docker exec ons2_a2_runtime bash -lc "tail -n 20 ~/a2_logs/arm.log ~/a2_logs/web_console.log"'
+     ```
+     浏览器打开 `http://<DOG_IP>:18090` → **「PiPER 机械臂控制」** 卡片：确认周边净空后点击 **「上使能」**，先选小步长测试 **「关节微调 (J1–J6)」**（`2°/5°/10°`）、**「末端 XYZ 点动」**（`1/3/5 cm`）、**「折叠收拢」** / **「作业预备位」** / **「回零位」** 与 **「夹爪张开」** / **「夹爪闭合」**；异常随时点 **「定姿暂停」**；**「失能」** 会弹出防坠落二次确认，请先 **「折叠收拢」** 或手扶支撑后再确认。
+   - **3B) 底盘遥控 / 建图模式 + Web 控制台**（未接 ODIN1 雷达可将 `--no-rgb` 改为 `--mock-odin`；同时联调 PiPER 机械臂时在 `--no-rgb` 后追加 `--with-arm`，不写方括号）：
+     ```bash
+     ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "
+       cd /ws/Odin-Nav-Stack2 && \
+       bash scripts/ons2_a2.sh --mapping --no-rgb && \
+       tmux new-window -t ons2_a2 -n web \"source /opt/ros/jazzy/setup.bash && source /ws/Odin-Nav-Stack2/ros2_ws/install/setup.bash && export ROS_DOMAIN_ID=98 RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST && unset CYCLONEDDS_URI && export PYTHONPATH=/ws/Odin-Nav-Stack2/scripts/lib:/ws/Odin-Nav-Stack2/NeuPAN:/ws/Odin-Nav-Stack2:\\\${PYTHONPATH:-} && cd /ws/Odin-Nav-Stack2 && python3 -m web_console.run --port 18090 2>&1 | tee ~/a2_logs/web_console.log\"
+     "'
+     ```
+     浏览器打开 `http://<DOG_IP>:18090` → 点击 **「开启人工接管」** → 调小线/角速度并用 `W/S/A/D/Q/E` 测试前后、横移与转向及 `0.4 s` 松手停稳；物理遥控器始终保留最高优先级。
+
+4. **分发地图、启动自主巡检与安全停机**：
    ```bash
    ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --skip-code --push-map <本地地图前缀> --map-name <MAP_NAME>
 
