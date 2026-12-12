@@ -4,7 +4,7 @@
 **基础框架**：`ManifoldTechLtd/Odin-Nav-Stack2`（ONS2） + `unitreerobotics/unitree_sdk2` + `agilexrobotics/piper_ros`（`humble` 分支最小 vendoring + ROS 2 Jazzy 适配）  
 **应用场景**：1 km 地下综合管廊（含上下斜坡、窄通道、弱网环境）  
 **开发与部署模式**：本机（`x86_64`）开发与离线回放验证 → 部署至 A2 PC3（ARM64 8 核 Cortex‑A78AE，Jetson L4T `R36.5.0`）容器化全机载自主运行  
-**文档版本**：v1.11（新增 Web 控制台 PiPER 关节「按住连续点动」（`jog_joint_hold`：保活超时 `jog_hold_timeout_sec`、跟随偏差保护 `jog_hold_max_tracking_error_rad`、`press_id` 乱序保护）及对应门禁；v1.10 新增上位机一键启动器 `ons2_a2_web.sh`、PiPER 预设位示教与现场存储（`save_preset`、Launch 参数 `presets_file`、`robots/a2/arm_presets.yaml`）及对应门禁与部署排除规则；v1.9 新增松灵 PiPER 机械臂 PC3 `gs_usb.ko` CAN 驱动、`piper_msgs`/`piper`/`a2_arm_bridge` 桥接包、`web_console` 上位机机械臂控制面板与 HTTP API、`--with-arm`/`--with-can` 启停部署与 `verify_a2.sh` 校验同步）
+**文档版本**：v1.12（新增 Web 控制台 PiPER 末端「按住连续点动」（`jog_xyz_hold`：工作空间边界与跟随偏差保护 `jog_hold_max_tracking_error_m`，与关节按住互斥），PiPER 驱动逐帧日志由 INFO 降为 DEBUG 及对应门禁；v1.11 新增 Web 控制台 PiPER 关节「按住连续点动」（`jog_joint_hold`：保活超时 `jog_hold_timeout_sec`、跟随偏差保护 `jog_hold_max_tracking_error_rad`、`press_id` 乱序保护）及对应门禁；v1.10 新增上位机一键启动器 `ons2_a2_web.sh`、PiPER 预设位示教与现场存储（`save_preset`、Launch 参数 `presets_file`、`robots/a2/arm_presets.yaml`）及对应门禁与部署排除规则；v1.9 新增松灵 PiPER 机械臂 PC3 `gs_usb.ko` CAN 驱动、`piper_msgs`/`piper`/`a2_arm_bridge` 桥接包、`web_console` 上位机机械臂控制面板与 HTTP API、`--with-arm`/`--with-can` 启停部署与 `verify_a2.sh` 校验同步）
 
 ---
 
@@ -165,18 +165,19 @@ Odin-Nav-Stack2/
             └── test/
                 └── test_inspection_hook.py
         ├── piper_msgs/                  # [CMake/rosidl] PiPER 机械臂消息与使能服务（PiperStatusMsg, PosCmd, Enable）
-        ├── piper/                       # [Python] PiPER SocketCAN 驱动节点（补丁：exit_on_can_loss=False、gripper 限幅顺序修复）
+        ├── piper/                       # [Python] PiPER SocketCAN 驱动节点（补丁：exit_on_can_loss=False、gripper 限幅顺序修复、逐帧日志降为 DEBUG）
         └── a2_arm_bridge/               # [Python] /a2/arm/* <-> /piper/* 安全限幅、轨迹插值、急停定姿与仿真桥接
             ├── config/arm_params.yaml   # 关节角/工作空间边界、单步点动阈值、按住点动保活/跟随偏差阈值与 stow/ready/zero 默认预设位（可被示教值按名覆盖）
             ├── launch/a2_arm.launch.py  # 拉起 /piper/piper_single_ctrl（默认 auto_enable=false）与 a2_arm_bridge；presets_file 指定示教存储文件
             ├── a2_arm_bridge/
-            │   ├── arm_logic.py         # 纯逻辑状态机、XYZ/关节平滑插值、按住点动（保活超时/限位/跟随偏差结束）、四元数->欧拉角与 save_preset 示教
+            │   ├── arm_logic.py         # 纯逻辑状态机、XYZ/关节平滑插值、按住点动（保活超时/限位/工作空间边界/跟随偏差结束）、四元数->欧拉角与 save_preset 示教
             │   ├── preset_store.py      # 示教预设位的现场存储（原子写入、启动时按名合并）
             │   └── a2_arm_bridge_node.py
             └── test/
-                ├── test_a2_arm_bridge.py # Launch 参数、使能/停止服务、示教落盘/重载与按住点动经命令话题执行的节点级测试
+                ├── test_a2_arm_bridge.py # Launch 参数、使能/停止服务、示教落盘/重载与按住点动（关节/末端）经命令话题执行的节点级测试
                 ├── test_arm_presets.py   # 示教逻辑与存储模块单测（不依赖 ROS）
-                └── test_arm_jog_hold.py # 按住点动：保活超时、限位、跟随偏差、互锁与 press_id 乱序单测（不依赖 ROS）
+                ├── test_arm_jog_hold.py # 关节按住点动：保活超时、限位、跟随偏差、互锁与 press_id 乱序单测（不依赖 ROS）
+                └── test_arm_xyz_hold.py # 末端按住点动：保活超时、工作空间边界、跟随偏差、与关节按住互斥及 press_id 分种类计数单测（不依赖 ROS）
 ```
 
 ---
@@ -267,26 +268,28 @@ Odin-Nav-Stack2/
 - **ROS 2 Jazzy 最小 vendoring 与关键修复（`piper_msgs` / `piper`）**：
   - `piper_ctrl_single_node` 以独立命名空间 `/piper` 运行，避免占用意图不明的全局 `/joint_states`。
   - 补丁 `exit_on_can_loss`（默认 `False`）：当机械臂尚未上电或总线无 CAN 帧时保持优雅等待，不再自杀退出；并修复 `pos_callback` 中 `gripper` 先判断上限再乘 `1e6` 导致的夹爪截断 Bug。
+  - 逐帧日志降级：`pos_callback`（每条 `PosCmd` 10 行）与 `joint_callback`（每条 `JointState` 逐关节 + `vel_all`）原以 INFO 输出，机械臂运动时 `arm.log` 约以 `2.7 MB/min` 增长；现降为 DEBUG（默认不输出），启动、使能等事件日志保持 INFO。`verify_a2.sh` 静态检查这两个回调内不得出现 INFO 及以上的日志。
 - **`a2_arm_bridge` 安全契约与接口**：
   - 严格默认 `auto_enable: false` 与平滑速度插值（`50 Hz` 控制循环，工作空间与单步 XYZ / 关节偏移双重限幅）；
   - 订阅 `/emergency_stop`（`Bool`）：触发急停时**立即以当前关节反馈覆盖目标保持定姿（防无抱闸关节坠落）**而非盲目断使能；`ons2_a2_stop.sh` 先发 `SIGINT` 触发 `freeze_on_shutdown()`；
   - 对外接口（FastDDS `ROS_DOMAIN_ID=98`）：
-    - Pub `/a2/arm/state`（`std_msgs/String`，JSON 状态：连线/使能/忙碌/急停/关节角/夹爪开度/末端 XYZ/预设位列表（含各预设位已记录的 `joints_deg` / `gripper_mm`）/当前按住点动的关节与方向（`jog_joint_hold`，无按住时为 `null`））
-    - Sub `/a2/arm/command`（`std_msgs/String`，JSON 命令：`preset`、`save_preset`、`jog_xyz`、`jog_joint`、`jog_joint_hold`、`gripper`、`stop`）
+    - Pub `/a2/arm/state`（`std_msgs/String`，JSON 状态：连线/使能/忙碌/急停/关节角/夹爪开度/末端 XYZ/预设位列表（含各预设位已记录的 `joints_deg` / `gripper_mm`）/当前按住点动的关节与方向（`jog_joint_hold`）或末端坐标轴与方向（`jog_xyz_hold`），无按住时为 `null`））
+    - Sub `/a2/arm/command`（`std_msgs/String`，JSON 命令：`preset`、`save_preset`、`jog_xyz`、`jog_joint`、`jog_joint_hold`、`jog_xyz_hold`、`gripper`、`stop`）
     - Srv `/a2/arm/enable`（`std_srvs/SetBool`）、`/a2/arm/stop`（`std_srvs/Trigger`）
 - **预设位示教与现场存储（`save_preset`）**：
   - `stow` / `ready` / `zero` 的默认姿态在 `config/arm_params.yaml` 的 `presets_json`；Web 控制台「设为当前姿态」下发 `{"action": "save_preset", "preset": "<name>"}`，桥接节点把当前 `J1`–`J6` 关节反馈与夹爪开度写入该预设位并立即生效（之后执行 `preset` 即运动到新姿态）。
   - 安全门控：要求机械臂在线、已使能、未处于急停锁定且未在运动；反馈超出关节软限位或夹爪量程时按限位截断（关节被截断时在回执中注明）。
   - 现场存储：节点参数 `presets_file`（Launch 参数，由 `ons2_a2.sh` 传入 `${REPO_ROOT}/robots/a2/arm_presets.yaml`；`--sim-arm` 时不传，避免把仿真姿态落盘）指向机器人本地 YAML。`preset_store.py` 以临时文件 + `os.replace` 原子写入，只保存示教过的预设位，启动时按 `name` 覆盖默认值（顺序与按钮文字仍跟随默认配置）。该文件属于现场独占资产，`deploy_to_a2.sh` 的 rsync 已排除；删除即恢复默认值。写盘失败不影响本次生效，仅在回执中提示「重启后失效」。
-- **按住连续点动（`jog_joint_hold`）**：
-  - 交互：Web 控制台按住 `J1`–`J6` 的 `+` / `-` 按钮超过 `250 ms` 即持续运动、松开即停；短按仍是单击走一个步长（`2°/5°/10°`）。页面按下后每 `100 ms` 重发一次保活 `{"action": "jog_joint_hold", "joint": <0..5>, "dir": <1|-1>, "hold": true, "press_id": <递增整数>}`，松开时补发 `hold: false`。运动由桥接节点自己推进，不依赖命令到达的节奏。
-  - 安全门控：与单击点动相同，要求机械臂在线、已使能、未处于急停锁定，且已收到 `J1`–`J6` 关节反馈；新按住从当前反馈位置起步并接管其它运动。同一时刻只允许一个按住点动，期间拒绝 `preset` / `jog_joint` / `jog_xyz` / `save_preset` 与其它关节的按住点动（夹爪不受限）。`stop`、急停、去使能、反馈超时都会立即结束按住；`hold: false`（松开）不受使能与急停状态限制，总会被处理。
-  - 速度：未带 `speed_rad_s` 时取 `max_joint_speed_rad_s`（`0.45 rad/s`），带了也按该上限截断。
-  - 自动结束（结束后就地保持，并把原因写入状态回执）：① **保活超时** `jog_hold_timeout_sec`（默认 `0.3 s`）——页面关闭、断网或脚本异常时最多再走「速度 × `0.3 s`」；② **到达关节软限位**；③ **跟随偏差**超过 `jog_hold_max_tracking_error_rad`（默认 `0.10 rad`）——关节被卡阻而不再跟随时，把指令拉回当前反馈位置，脱困后不会突跳。
-  - 乱序保护（`press_id`）：① 仅保活超时结束时按压不算结束，保活恢复后可继续；② 限位/跟随偏差结束时该次按压标记为已结束，其后续保活被忽略且不覆盖结束原因（按钮仍被按住也不会反复撞限位或障碍）；③ 旧按压迟到的松开或保活不会误停或重启新一轮按压。
+- **按住连续点动（`jog_joint_hold` / `jog_xyz_hold`）**：
+  - 交互：Web 控制台按住 `J1`–`J6` 的 `+` / `-` 按钮或末端 `X` / `Y` / `Z` 的 `+` / `-` 按钮超过 `250 ms` 即持续运动、松开即停；短按仍是单击走一个步长（关节 `2°/5°/10°`，末端 `1/3/5 cm`）。页面按下后每 `100 ms` 重发一次保活 `{"action": "jog_joint_hold", "joint": <0..5>, "dir": <1|-1>, "hold": true, "press_id": <递增整数>}` 或 `{"action": "jog_xyz_hold", "axis": <0|1|2>, "dir": <1|-1>, "hold": true, "press_id": <递增整数>}`，松开时补发 `hold: false`。运动由桥接节点自己推进，不依赖命令到达的节奏。
+  - 安全门控：与单击点动相同，要求机械臂在线、已使能、未处于急停锁定，且已收到关节反馈（末端按住另需末端位姿反馈）；新按住从当前反馈位置起步并接管其它运动。同一时刻只允许一个按住点动（关节与末端互斥），期间拒绝 `preset` / `jog_joint` / `jog_xyz` / `save_preset` 与其它按住点动（夹爪不受限）。`stop`、急停、去使能、反馈超时都会立即结束按住；`hold: false`（松开）不受使能与急停状态限制，总会被处理。
+  - 速度：未带速度时关节取 `max_joint_speed_rad_s`（`0.45 rad/s`）、末端取 `max_xyz_speed_m_s`（`0.12 m/s`），带了也按对应上限截断。
+  - 自动结束（结束后就地保持，并把原因写入状态回执）：① **保活超时** `jog_hold_timeout_sec`（默认 `0.3 s`）——页面关闭、断网或脚本异常时最多再走「速度 × `0.3 s`」；② **到达限位**——关节到达软限位，或末端到达**运动方向上**的工作空间边界；③ **跟随偏差**——关节超过 `jog_hold_max_tracking_error_rad`（默认 `0.10 rad`）、末端超过 `jog_hold_max_tracking_error_m`（默认 `0.05 m`），即被卡阻或不可达而不再跟随时，把指令拉回当前反馈位置，脱困后不会突跳。
+  - 末端按住的边界处理：只限制运动方向前方的那一条边界；末端已在边界上或之外还继续往外按时立即结束，且不下发任何位移（不回跳到边界上）；在工作空间之外只能往里走；未点动的坐标轴和姿态保持原位，不会被拉到工作空间盒子上。
+  - 乱序保护（`press_id`，关节与末端分别计数）：① 仅保活超时结束时按压不算结束，保活恢复后可继续；② 限位/工作空间边界/跟随偏差结束时该次按压标记为已结束，其后续保活被忽略且不覆盖结束原因（按钮仍被按住也不会反复撞限位或障碍）；③ 旧按压迟到的松开或保活不会误停或重启新一轮按压；④ 另一种类迟到的松开（例如另一台浏览器被拒绝后松开）不会停掉正在进行的按住。
 - **Web 控制台交互（`web_console` `:18090`）**：
   - 后端新增 `web_console/arm.py`（`ArmController`）与 `POST /api/arm/enable`、`POST /api/arm/stop`、`POST /api/arm/command`，状态同步合入 `GET /api/state`（`arm` 字段）；
-  - 前端 `#armCard` 仅提供人工操控按钮：**上使能 / 去使能（带防坠落确认） / 定姿暂停 / 折叠收拢与预设位置（`stow` / `ready` / `zero`） / 末端 XYZ ± 点动（`1/3/5 cm`） / `J1`–`J6` 关节微调（`2°/5°/10°`，按住持续运动、松开即停） / 夹爪张开与闭合**，以及每个预设位下的 **「设为当前姿态」**（显示该预设位已记录的关节角与夹爪开度；确认框对比当前姿态与原记录，「折叠收拢」额外给出防坠落提醒；提交后轮询 `/a2/arm/state` 的 `last_cmd_id` 并以桥接回执提示结果），保持与 `inspection_hook` 解耦，未带 `--with-arm` 启动时不影响底盘与其它机型操作。
+  - 前端 `#armCard` 仅提供人工操控按钮：**上使能 / 去使能（带防坠落确认） / 定姿暂停 / 折叠收拢与预设位置（`stow` / `ready` / `zero`） / 末端 XYZ ± 点动（`1/3/5 cm`，按住持续运动、松开即停） / `J1`–`J6` 关节微调（`2°/5°/10°`，按住持续运动、松开即停） / 夹爪张开与闭合**，以及每个预设位下的 **「设为当前姿态」**（显示该预设位已记录的关节角与夹爪开度；确认框对比当前姿态与原记录，「折叠收拢」额外给出防坠落提醒；提交后轮询 `/a2/arm/state` 的 `last_cmd_id` 并以桥接回执提示结果），保持与 `inspection_hook` 解耦，未带 `--with-arm` 启动时不影响底盘与其它机型操作。
 
 ---
 
@@ -429,7 +432,7 @@ bridge:
     tmux new-window -t ons2_a2 -n web '\''python3 -m web_console.run --port 18090 2>&1 | tee ~/a2_logs/web_console.log'\''
   "'
   # 核查日志：ssh unitree@<DOG_IP> 'docker exec ons2_a2_runtime bash -lc "tail -n 20 ~/a2_logs/arm.log ~/a2_logs/web_console.log"'
-  # 打开 http://<DOG_IP>:18090 ->「PiPER 机械臂控制」卡片 -> 确认净空后点击「上使能」-> 小步长测试「关节微调 (J1–J6)」（短按走一个步长，按住持续运动、松开即停，断网约 `0.3 s` 后自动停）「末端 XYZ 点动」「折叠收拢」「夹爪张开/闭合」；需要标定预设位时摆好姿态并停稳后点该预设位下的「设为当前姿态」；去使能前请先「折叠收拢」或做好支撑
+  # 打开 http://<DOG_IP>:18090 ->「PiPER 机械臂控制」卡片 -> 确认净空后点击「上使能」-> 小步长测试「关节微调 (J1–J6)」（短按走一个步长，按住持续运动、松开即停，断网约 `0.3 s` 后自动停）「末端 XYZ 点动」（同样短按步进、按住持续运动）「折叠收拢」「夹爪张开/闭合」；需要标定预设位时摆好姿态并停稳后点该预设位下的「设为当前姿态」；去使能前请先「折叠收拢」或做好支撑
 
   # 4B) 底盘遥控 / 建图模式 + Web 控制台（若暂未接 ODIN1 可把 --no-rgb 改为 --mock-odin；同时联调 PiPER 机械臂时在 --no-rgb 后追加 --with-arm，不写方括号）：
   ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "
@@ -542,7 +545,7 @@ docker exec -it ons2_a2_runtime bash -lc "
 | 阶段 | 执行环境与动作 | 通过标准 |
 |---|---|---|
 | **Stage 0：本机离线仿真** | 本机环境回放实采 ODIN1 管廊 rosbag，运行 `SIMULATION_MODE=ON` 的 `a2_cmd_vel_bridge`、`a2_arm_bridge`、`ons2_bringup` 与 `inspection_hook` | 1. `./scripts/verify_a2.sh` 全门禁通过（`a2_cmd_vel_bridge`、`inspection_hook`、`a2_arm_bridge` 与 `web_console/tests` 0 失败 0 跳过）；<br>2. 回放斜坡段时 `/scan` 无地面误检，下发测试任务后 `mock_inspection_node` 在 `DWELLING` 状态正常触发。 |
-| **Stage 1：PC3 驱动与桥接** | 在 PC3 容器内启动 `odin1_ros2.launch.py`、`a2_control.launch.py`、`a2_arm.launch.py` 与 `web_console` | 1. PC3 容器内稳定读取 ODIN1，`can_piper`（`1 Mbps`）就绪且与 `can0` 隔离；未上电时 `piper_single_ctrl` 优雅等待；<br>2. FastDDS（`ROS_DOMAIN_ID=98`）与 `unitree_sdk2`（`br0` / Domain 0）无库冲突，前后/横移/旋转方向与 ROS 右手系一致；<br>3. 停发 `/cmd_vel` 或触发 `/a2/estop` 后底盘 `0.5 s` 内停稳，机械臂就地定姿冻结不坠落，网页端使能/折叠/点动/关节微调（短按步进，按住连续运动且松开、断网或到限位即停）/夹爪控制响应正常（**✅ `#1` 机 `192.168.1.4` ODIN1/PiPER-X 全链路及 `#2` 机 `192.168.1.212` 离线镜像复制部署与无机械臂底盘 Web 遥控均已实机通过**）；<br>4. 网页端「设为当前姿态」示教后预设位立即生效并写入 `robots/a2/arm_presets.yaml`，重启后仍为示教值；删除该文件后恢复默认值。 |
+| **Stage 1：PC3 驱动与桥接** | 在 PC3 容器内启动 `odin1_ros2.launch.py`、`a2_control.launch.py`、`a2_arm.launch.py` 与 `web_console` | 1. PC3 容器内稳定读取 ODIN1，`can_piper`（`1 Mbps`）就绪且与 `can0` 隔离；未上电时 `piper_single_ctrl` 优雅等待；<br>2. FastDDS（`ROS_DOMAIN_ID=98`）与 `unitree_sdk2`（`br0` / Domain 0）无库冲突，前后/横移/旋转方向与 ROS 右手系一致；<br>3. 停发 `/cmd_vel` 或触发 `/a2/estop` 后底盘 `0.5 s` 内停稳，机械臂就地定姿冻结不坠落，网页端使能/折叠/点动/关节微调与末端 XYZ 点动（短按步进，按住连续运动且松开、断网或到限位/工作空间边界即停，关节与末端按住均已实机通过）/夹爪控制响应正常，机械臂运动时 `arm.log` 无逐帧 INFO 日志（**✅ `#1` 机 `192.168.1.4` ODIN1/PiPER-X 全链路及 `#2` 机 `192.168.1.212` 离线镜像复制部署与无机械臂底盘 Web 遥控均已实机通过**）；<br>4. 网页端「设为当前姿态」示教后预设位立即生效并写入 `robots/a2/arm_presets.yaml`，重启后仍为示教值；删除该文件后恢复默认值。 |
 | **Stage 2：短距与斜坡** | PC3 实机录制 30 m（含 1 个上下斜坡）地图（`.bin` + `.pgm/.yaml`），启动 `scripts/ons2_a2.sh` | 1. ODIN1 重定位（Gate 2）无跳变；<br>2. 上坡过程不被 `pc_to_scan` 误检为障碍物；<br>3. 窄道内无反复倒车死锁；实测 Jetson PC3 上 NeuPAN 单步推理耗时接近参考基线（约 30–40 ms）。 |
 | **Stage 3：巡检与断网** | Web 控制台（`:18090`）下发 3–5 个含 `dwell_sec` 航点任务，中途断开外部 Wi-Fi（`192.168.1.4`）/ 调试网线 | 1. 到达各航点进入 `DWELLING` 后正常触发 `mock_inspection_node` 日志；<br>2. 断网后 PC3 独立完成剩余航点并自动返航。 |
 | **Stage 4：长距验证** | 100 m → 300 m → 1 km 分段建图与重定位测试 | 确认长直管廊纵向漂移可控，PC3（15 GiB 内存 + ARM64 8 核）内存与 CPU 占用稳定。 |
