@@ -334,10 +334,28 @@ for req_web in ('"${REPO_ROOT}/scripts/ons2_a2.sh"', '"${REPO_ROOT}/scripts/ons2
     if req_web not in web_text:
         errors.append(f"scripts/ons2_a2_web.sh: missing required delegation '{req_web}'")
 
+# Verify the arm preset teach path: launch argument, robot-local store wired by ons2_a2.sh and
+# the "设为当前姿态" control in web_console (persistence itself is covered by test_arm_presets.py)
+arm_launch_text = (repo_root / "ros2_ws" / "src" / "a2_arm_bridge" / "launch" / "a2_arm.launch.py").read_text(encoding="utf-8")
+if "'presets_file'" not in arm_launch_text:
+    errors.append("ros2_ws/src/a2_arm_bridge/launch/a2_arm.launch.py: missing 'presets_file' launch argument")
+ons2_a2_text = (repo_root / "scripts" / "ons2_a2.sh").read_text(encoding="utf-8")
+if "presets_file:=${REPO_ROOT}/robots/a2/arm_presets.yaml" not in ons2_a2_text:
+    errors.append("scripts/ons2_a2.sh: must pass presets_file:=${REPO_ROOT}/robots/a2/arm_presets.yaml to a2_arm.launch.py")
+arm_web_text = (repo_root / "web_console" / "arm.py").read_text(encoding="utf-8")
+if '"save_preset"' not in arm_web_text:
+    errors.append("web_console/arm.py: missing 'save_preset' arm command")
+arm_html_text = (repo_root / "web_console" / "static" / "index.html").read_text(encoding="utf-8")
+for req_marker in ("设为当前姿态", "save_preset"):
+    if req_marker not in arm_html_text:
+        errors.append(f"web_console/static/index.html: missing arm preset teach control '{req_marker}'")
+
 # Verify deploy_to_a2.sh keeps mandatory field-asset rsync exclusions
 deploy_text = (repo_root / "scripts" / "deploy_to_a2.sh").read_text(encoding="utf-8")
 for req_excl in (
     "robots/a2/robot_calibration.yaml",
+    "robots/a2/arm_presets.yaml",
+    "robots/a2/.arm_presets.*.tmp",
     "customer_file/",
     "ros2_ws/src/map_planner/maps/*.pgm",
     "ros2_ws/src/map_planner/maps/*.yaml",
@@ -416,24 +434,6 @@ check_scripts_and_yaml() {
     fail "ons2_a2_web.sh --help must not create A2_LOG_DIR"
   fi
 
-  local ons2_help deploy_help
-  ons2_help="$("${REPO_ROOT}/scripts/ons2_a2.sh" --help)"
-  for flag in --no-rgb --with-rgb --with-arm --can-port --sim-arm; do
-    grep -q -- "${flag}" <<< "${ons2_help}" || fail "ons2_a2.sh --help missing ${flag}"
-  done
-  deploy_help="$("${REPO_ROOT}/scripts/deploy_to_a2.sh" --help)"
-  for flag in --setup-host --with-can --bootstrap --push-map --init-calib; do
-    grep -q -- "${flag}" <<< "${deploy_help}" || fail "deploy_to_a2.sh --help missing ${flag}"
-  done
-
-  local sync_script="${REPO_ROOT}/../sync_a2_remotes.sh"
-  if [[ -f "${sync_script}" ]]; then
-    [[ -x "${sync_script}" ]] || fail "Workspace sync script is not executable (+x): ${sync_script}"
-    bash -n "${sync_script}" || fail "bash -n syntax error in ${sync_script}"
-    "${sync_script}" --help >/dev/null || fail "sync_a2_remotes.sh --help failed"
-  fi
-
-  python3 - "${REPO_ROOT}" <<'PY'
   # Default start must bring up the hardware Odin1 + PiPER arm + web console, and RGB flags
   # must reach scripts/ons2_a2.sh untouched. docker/tmux are stubbed to prove --dry-run is side-effect free.
   local tmp_stub_dir web_dry
@@ -458,6 +458,24 @@ check_scripts_and_yaml() {
   fi
   rm -rf "${tmp_stub_dir}"
 
+  local ons2_help deploy_help
+  ons2_help="$("${REPO_ROOT}/scripts/ons2_a2.sh" --help)"
+  for flag in --no-rgb --with-rgb --with-arm --can-port --sim-arm; do
+    grep -q -- "${flag}" <<< "${ons2_help}" || fail "ons2_a2.sh --help missing ${flag}"
+  done
+  deploy_help="$("${REPO_ROOT}/scripts/deploy_to_a2.sh" --help)"
+  for flag in --setup-host --with-can --bootstrap --push-map --init-calib; do
+    grep -q -- "${flag}" <<< "${deploy_help}" || fail "deploy_to_a2.sh --help missing ${flag}"
+  done
+
+  local sync_script="${REPO_ROOT}/../sync_a2_remotes.sh"
+  if [[ -f "${sync_script}" ]]; then
+    [[ -x "${sync_script}" ]] || fail "Workspace sync script is not executable (+x): ${sync_script}"
+    bash -n "${sync_script}" || fail "bash -n syntax error in ${sync_script}"
+    "${sync_script}" --help >/dev/null || fail "sync_a2_remotes.sh --help failed"
+  fi
+
+  python3 - "${REPO_ROOT}" <<'PY'
 from pathlib import Path
 import sys
 import yaml

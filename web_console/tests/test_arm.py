@@ -93,8 +93,16 @@ def test_arm_controller_safety_gates_and_publish():
 
     # Succeeds once online + connected + enabled + unlocked
     ctrl.update_state_json(_online_state(connected=True, enabled=True, estop_locked=False), now=10.0)
+
+    # Teaching a preset the bridge does not advertise is dropped before publishing
+    unknown = ctrl.execute_command({"action": "save_preset", "preset": "ghost"}, now=10.5)
+    assert unknown["ok"] is False
+    assert "未知预设姿态" in unknown["message"]
+    assert sent == []
+
     for req in (
         {"action": "preset", "preset": "stow"},
+        {"action": "save_preset", "preset": "stow"},
         {"action": "jog_xyz", "dx": 0.01, "dy": 0.0, "dz": 0.0},
         {"action": "jog_joint", "joint": 2, "delta_rad": 0.05},
         {"action": "gripper", "mode": "open"},
@@ -103,9 +111,10 @@ def test_arm_controller_safety_gates_and_publish():
         assert res["ok"] is True
         assert res["cmd_id"].startswith("arm-")
 
-    assert len(sent) == 4
+    assert len(sent) == 5
     decoded = [json.loads(s) for s in sent]
-    assert [d["action"] for d in decoded] == ["preset", "jog_xyz", "jog_joint", "gripper"]
+    assert [d["action"] for d in decoded] == ["preset", "save_preset", "jog_xyz", "jog_joint", "gripper"]
+    assert decoded[1]["preset"] == "stow" and decoded[1]["cmd_id"] == "arm-2"
     stop_res = ctrl.execute_command({"action": "stop"}, now=10.5)
     assert stop_res["ok"] is True
     assert stop_res["message"] == "frozen"
@@ -139,7 +148,7 @@ def test_http_endpoints_and_html_contain_arm_controls():
     try:
         with urllib.request.urlopen(f"{base}/", timeout=3.0) as resp:
             html = resp.read().decode("utf-8")
-        for marker in ('id="armCard"', "上使能", "折叠收拢", "末端 XYZ 点动", "关节微调", "夹爪张开", "夹爪闭合"):
+        for marker in ('id="armCard"', "上使能", "折叠收拢", "设为当前姿态", "末端 XYZ 点动", "关节微调", "夹爪张开", "夹爪闭合"):
             assert marker in html
 
         code, state = _http_json(f"{base}/api/state")
@@ -165,6 +174,14 @@ def test_http_endpoints_and_html_contain_arm_controls():
         )
         assert code == 200 and res_cmd["ok"] is True
         assert len(cmd_msgs) == 1 and json.loads(cmd_msgs[0])["dx"] == 0.01
+
+        code, res_teach = _http_json(
+            f"{base}/api/arm/command", method="POST", payload={"action": "save_preset", "preset": "stow"}
+        )
+        assert code == 200 and res_teach["ok"] is True
+        assert len(cmd_msgs) == 2
+        assert json.loads(cmd_msgs[1])["action"] == "save_preset"
+        assert json.loads(cmd_msgs[1])["preset"] == "stow"
 
         code, bad_cmd = _http_json(
             f"{base}/api/arm/command", method="POST", payload={"action": "unknown_op"}

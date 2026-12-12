@@ -1,15 +1,18 @@
 import math
 import os
+import time
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchContext
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 
+from a2_arm_bridge import preset_store
 from a2_arm_bridge.arm_logic import (
     ArmConfig,
     ArmControllerCore,
     DEFAULT_JOINT_MAX_RAD,
     DEFAULT_JOINT_MIN_RAD,
+    DEFAULT_PRESETS,
     quat_to_euler_xyz,
 )
 
@@ -127,7 +130,7 @@ def test_a2_arm_launch_resolution():
     src = os.path.join(get_package_share_directory('a2_arm_bridge'), 'launch', 'a2_arm.launch.py')
     ld = PythonLaunchDescriptionSource(src).get_launch_description(LaunchContext())
     arg_names = [e.name for e in ld.entities if hasattr(e, 'name')]
-    for req in ('simulation_mode', 'can_port', 'piper_ns', 'gripper_exist', 'params_file'):
+    for req in ('simulation_mode', 'can_port', 'piper_ns', 'gripper_exist', 'params_file', 'presets_file'):
         assert req in arg_names
 
 
@@ -163,6 +166,72 @@ def test_ros_node_enable_and_stop_services_without_deadlock():
         node.core._last_feedback_ts = 0.0
         res_off = node._srv_enable(SetBool.Request(data=True), SetBool.Response())
         assert res_off.success is False
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+def _teach(node, preset: str) -> None:
+    """Feed one save_preset command through the node's ROS callback."""
+    import json
+    from std_msgs.msg import String
+
+    msg = String()
+    msg.data = json.dumps({"action": "save_preset", "preset": preset, "cmd_id": f"teach-{preset}"})
+    node._on_command(msg)
+
+
+def _sim_node_in_standstill(store: str):
+    from a2_arm_bridge.a2_arm_bridge_node import A2ArmBridgeNode
+
+    node = A2ArmBridgeNode(presets_file=store)
+    node.core.config.simulation_mode = True
+    node.core.update_joint_feedback([0.2, 0.4, -0.6, 0.1, 0.3, -0.2, 0.0], time.monotonic())
+    node.core.set_enabled_state(True)
+    return node
+
+
+def test_ros_node_teaches_preset_and_reloads_it(tmp_path):
+    import rclpy
+
+    store = str(tmp_path / "arm_presets.yaml")
+    taught = [0.2, 0.4, -0.6, 0.1, 0.3, -0.2]
+    rclpy.init()
+    try:
+        node = _sim_node_in_standstill(store)
+        try:
+            _teach(node, "ready")
+            assert node.core.last_ok is True and "已保存到" in node.core.last_message
+            assert node.core.config.preset_map()["ready"]["joints_rad"] == taught
+        finally:
+            node.destroy_node()
+        assert preset_store.load_overrides(store)["ready"]["joints_rad"] == taught
+
+        # A freshly started node must come up with the taught posture, other presets stay default
+        reloaded = _sim_node_in_standstill(store)
+        try:
+            assert reloaded.core.config.preset_map()["ready"]["joints_rad"] == taught
+            assert reloaded.core.config.preset_map()["stow"]["joints_rad"] == DEFAULT_PRESETS[0]["joints_rad"]
+        finally:
+            reloaded.destroy_node()
+    finally:
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+def test_ros_node_keeps_preset_when_store_is_not_writable(tmp_path):
+    import rclpy
+
+    rclpy.init()
+    node = None
+    try:
+        node = _sim_node_in_standstill(str(tmp_path))  # a directory can never be written as a file
+        _teach(node, "stow")
+        assert node.core.last_ok is False and "保存失败" in node.core.last_message
+        assert node.core.config.preset_map()["stow"]["joints_rad"] == [0.2, 0.4, -0.6, 0.1, 0.3, -0.2]
+        assert sorted(p.name for p in tmp_path.iterdir()) == []
     finally:
         if node is not None:
             node.destroy_node()

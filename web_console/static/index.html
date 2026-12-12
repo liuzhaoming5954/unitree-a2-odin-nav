@@ -221,6 +221,11 @@
         #armCard .arm-btn-primary { background: #1d4ed8; border-color: #3b82f6; color: #fff; }
         #armCard .arm-btn-warn { background: #991b1b; border-color: #dc2626; color: #fff; }
         #armCard .arm-btn-stow { background: #0f766e; border-color: #14b8a6; color: #fff; }
+        #armCard .arm-preset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+        #armCard .arm-preset-cell { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 6px; background: rgba(15,23,42,0.45); border: 1px solid rgba(148,163,184,0.16); border-radius: 6px; }
+        #armCard .arm-preset-val { font-family: monospace; font-size: 11px; color: #94a3b8; line-height: 1.35; overflow-wrap: anywhere; }
+        #armCard .arm-teach-btn { font-size: 11px; padding: 3px 4px; }
+        #armCard .arm-note { margin-top: 4px; font-size: 11px; color: #94a3b8; }
         #armCard button:disabled { opacity: 0.45; cursor: not-allowed; }
       </style>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
@@ -242,7 +247,8 @@
         <div class="arm-sec-hd">
           <span>折叠与预设位置</span>
         </div>
-        <div class="arm-row3" id="armPresets"></div>
+        <div class="arm-preset-grid" id="armPresets"></div>
+        <div class="arm-note">「设为当前姿态」把当前 J1–J6 关节角和夹爪开度记录为该预设位，并保存到机器人本地。</div>
       </div>
 
       <div class="arm-sec">
@@ -904,22 +910,41 @@
     });
   })();
 
+  var ARM_PRESET_FALLBACK = [
+    { name: 'stow', label: '折叠收拢' },
+    { name: 'ready', label: '作业预备位' },
+    { name: 'zero', label: '回零位' }
+  ];
+
+  function armState() { return (S && S.arm) || {}; }
+
+  function fmtArmJoints(deg) {
+    return (deg || []).map(function (v) { return Number(v || 0).toFixed(1); }).join(' ');
+  }
+
+  function armFindPreset(name) {
+    var list = armState().presets || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].name === name) return list[i];
+    }
+    return null;
+  }
+
   function renderArmPresets(presets) {
-    var list = (presets && presets.length) ? presets : [
-      { name: 'stow', label: '折叠收拢' },
-      { name: 'ready', label: '作业预备位' },
-      { name: 'zero', label: '回零位' }
-    ];
+    var list = (presets && presets.length) ? presets : ARM_PRESET_FALLBACK;
     var key = list.map(function (p) { return p.name + ':' + (p.label || p.name); }).join('|');
     if (key === armPresetKey) return;
     armPresetKey = key;
     var box = $('armPresets');
     box.innerHTML = '';
     list.forEach(function (p) {
+      var label = p.label || p.name;
+      var cell = document.createElement('div');
+      cell.className = 'arm-preset-cell';
       var b = document.createElement('button');
       b.type = 'button';
       b.className = 'arm-preset-btn' + (p.name === 'stow' ? ' arm-btn-stow' : '');
-      b.textContent = p.label || p.name;
+      b.textContent = label;
       b.onclick = function () {
         post('/api/arm/command', { action: 'preset', preset: p.name })
           .then(function (r) {
@@ -928,12 +953,81 @@
           })
           .catch(function (e) { setToast('armToast', '⚠️ 请求失败：' + e); });
       };
-      box.appendChild(b);
+      var val = document.createElement('div');
+      val.className = 'arm-preset-val';
+      val.id = 'armPresetVal_' + p.name;
+      var t = document.createElement('button');
+      t.type = 'button';
+      t.className = 'arm-teach-btn';
+      t.textContent = '设为当前姿态';
+      t.title = '把机械臂当前的 J1–J6 关节角和夹爪开度记录为「' + label + '」';
+      t.onclick = function () { teachArmPreset(armFindPreset(p.name) || p); };
+      cell.appendChild(b);
+      cell.appendChild(val);
+      cell.appendChild(t);
+      box.appendChild(cell);
     });
+  }
+
+  function updateArmPresetValues(presets) {
+    (presets || []).forEach(function (p) {
+      var el = $('armPresetVal_' + p.name);
+      if (!el) return;
+      if (!p.joints_deg || p.joints_deg.length !== 6) {
+        el.textContent = '未记录关节角';
+        el.title = '';
+        return;
+      }
+      var text = 'J ' + fmtArmJoints(p.joints_deg) + '° | ' + Number(p.gripper_mm || 0).toFixed(0) + ' mm';
+      el.textContent = text;
+      el.title = '已记录的预设姿态（J1–J6，夹爪开度）：' + text;
+    });
+  }
+
+  // The HTTP call only queues the command; the bridge reports the outcome through /a2/arm/state.
+  function waitArmAck(cmdId, done) {
+    var tries = 0;
+    (function poll() {
+      refresh().then(function () {
+        var arm = armState();
+        if (arm.last_cmd_id === cmdId || tries >= 15) done(arm);
+        else { tries += 1; setTimeout(poll, 200); }
+      });
+    })();
+  }
+
+  function teachArmPreset(p) {
+    var arm = armState();
+    var label = p.label || p.name;
+    var cur = 'J1–J6 = ' + fmtArmJoints(arm.joints_deg) + '°，夹爪 ' + Number(arm.gripper_mm || 0).toFixed(0) + ' mm';
+    var old = (p.joints_deg && p.joints_deg.length === 6)
+      ? 'J1–J6 = ' + fmtArmJoints(p.joints_deg) + '°，夹爪 ' + Number(p.gripper_mm || 0).toFixed(0) + ' mm'
+      : '未记录';
+    var msg = '把机械臂当前姿态记录为「' + label + '」？\n\n'
+      + '当前：' + cur + '\n'
+      + '原记录：' + old + '\n\n'
+      + '之后点击「' + label + '」，机械臂会移动到新记录的姿态。';
+    if (p.name === 'stow') {
+      msg += '\n\n⚠️「折叠收拢」是失能前的推荐姿态：请确认该姿态在失能或断电后，不会因关节下垂而碰到周围物体。';
+    }
+    if (!window.confirm(msg)) return;
+    post('/api/arm/command', { action: 'save_preset', preset: p.name })
+      .then(function (r) {
+        if (r && r.ok && r.cmd_id) {
+          waitArmAck(r.cmd_id, function (a) {
+            setToast('armToast', (a.last_ok === false ? '⚠️ ' : '') + (a.last_message || '机械臂桥接未回应示教指令'));
+          });
+        } else {
+          setToast('armToast', '⚠️ ' + ((r && r.message) || '示教失败'));
+          refresh();
+        }
+      })
+      .catch(function (e) { setToast('armToast', '⚠️ 请求失败：' + e); });
   }
 
   function renderArm(arm) {
     renderArmPresets(arm.presets);
+    updateArmPresetValues(arm.presets);
     var online = !!arm.online;
     var conn = !!arm.connected;
     var enabled = !!arm.enabled;
@@ -972,7 +1066,7 @@
     $('armBtnStop').disabled = !(online && conn);
     $('armBtnGripOpen').disabled = !canMotion;
     $('armBtnGripClose').disabled = !canMotion;
-    document.querySelectorAll('#armCard .arm-preset-btn, #armCard .arm-xyz-btn, #armCard .arm-jbtn').forEach(function (b) {
+    document.querySelectorAll('#armCard .arm-preset-btn, #armCard .arm-teach-btn, #armCard .arm-xyz-btn, #armCard .arm-jbtn').forEach(function (b) {
       b.disabled = !canMotion;
     });
 

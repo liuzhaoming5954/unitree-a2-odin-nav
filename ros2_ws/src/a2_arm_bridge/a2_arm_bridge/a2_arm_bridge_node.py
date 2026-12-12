@@ -1,9 +1,10 @@
 """ROS 2 node wrapping AgileX PiPER driver with interpolation, workspace clamping and estop interlock."""
 
 import json
+import os
 import threading
 import time
-from typing import List
+from typing import Any, Dict, List, Optional
 
 from geometry_msgs.msg import Pose
 from piper_msgs.msg import PiperStatusMsg, PosCmd
@@ -25,12 +26,13 @@ from a2_arm_bridge.arm_logic import (
     DEFAULT_WORKSPACE_MAX_M,
     DEFAULT_WORKSPACE_MIN_M,
 )
+from a2_arm_bridge import preset_store
 
 
 class A2ArmBridgeNode(Node):
     """Bridges /a2/arm/* control interfaces to /piper/* driver topics safely."""
 
-    def __init__(self) -> None:
+    def __init__(self, presets_file: Optional[str] = None) -> None:
         super().__init__("a2_arm_bridge")
         self._cb_group = ReentrantCallbackGroup()
         self._lock = threading.RLock()
@@ -53,6 +55,7 @@ class A2ArmBridgeNode(Node):
         self.declare_parameter("workspace_min_xyz_m", list(DEFAULT_WORKSPACE_MIN_M))
         self.declare_parameter("workspace_max_xyz_m", list(DEFAULT_WORKSPACE_MAX_M))
         self.declare_parameter("presets_json", json.dumps(DEFAULT_PRESETS, ensure_ascii=False))
+        self.declare_parameter("presets_file", "")
 
         presets_raw = self.get_parameter("presets_json").value
         try:
@@ -60,6 +63,16 @@ class A2ArmBridgeNode(Node):
         except Exception as exc:
             self.get_logger().warn(f"Invalid presets_json ({exc}); falling back to defaults")
             presets = [dict(p, joints_rad=list(p["joints_rad"])) for p in DEFAULT_PRESETS]
+
+        # Robot-local store for postures taught from the web console ("设为当前姿态")
+        self._presets_file = (
+            presets_file if presets_file is not None else str(self.get_parameter("presets_file").value)
+        ).strip()
+        if self._presets_file:
+            try:
+                presets = preset_store.merge_presets(presets, preset_store.load_overrides(self._presets_file))
+            except ValueError as exc:
+                self.get_logger().warn(f"Ignoring taught presets ({exc}); using configured defaults")
 
         cfg = ArmConfig(
             can_port=str(self.get_parameter("can_port").value),
@@ -108,7 +121,8 @@ class A2ArmBridgeNode(Node):
 
         self.get_logger().info(
             f"a2_arm_bridge started: can={cfg.can_port} piper_ns={self._piper_ns} "
-            f"sim={cfg.simulation_mode} rate={self._control_hz:.1f}Hz"
+            f"sim={cfg.simulation_mode} rate={self._control_hz:.1f}Hz "
+            f"presets_file={self._presets_file or '(disabled)'}"
         )
 
     def _on_joint_states(self, msg: JointState) -> None:
@@ -164,8 +178,29 @@ class A2ArmBridgeNode(Node):
             self.get_logger().warn(f"Invalid /a2/arm/command JSON: {exc}")
             return
         with self._lock:
-            self.core.handle_command(cmd, time.monotonic())
+            res = self.core.handle_command(cmd, time.monotonic())
+        if res.get("ok") and res.get("saved_preset"):
+            self._persist_taught_preset(res["saved_preset"])  # file I/O stays outside the lock
         self._publish_state()
+
+    def _persist_taught_preset(self, preset: Dict[str, Any]) -> None:
+        """Save a taught posture; a failing store only downgrades the ack, the preset stays active."""
+        note = "（未配置 presets_file，重启后失效）"
+        failed = False
+        if self._presets_file:
+            try:
+                preset_store.save_override(self._presets_file, preset)
+                note = f"，已保存到 {os.path.basename(self._presets_file)}"
+            except Exception as exc:
+                self.get_logger().error(
+                    f"Cannot save taught preset '{preset['name']}' to {self._presets_file}: {exc}"
+                )
+                note = "（保存失败，重启后失效，请检查日志）"
+                failed = True
+        with self._lock:
+            self.core.last_message += note
+            if failed:
+                self.core.last_ok = False
 
     def _srv_enable(self, req: SetBool.Request, resp: SetBool.Response) -> SetBool.Response:
         want = bool(req.data)

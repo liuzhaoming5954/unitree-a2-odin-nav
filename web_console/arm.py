@@ -109,7 +109,7 @@ class ArmController:
         if not isinstance(req, dict):
             return {"ok": False, "message": "无效请求体"}
         action = str(req.get("action", "")).strip().lower()
-        if action not in ("preset", "jog_xyz", "jog_joint", "gripper", "stop", "clear_estop"):
+        if action not in ("preset", "save_preset", "jog_xyz", "jog_joint", "gripper", "stop", "clear_estop"):
             return {"ok": False, "message": f"不支持的机械臂命令: {action}"}
 
         if action == "stop":
@@ -124,6 +124,11 @@ class ArmController:
             return {"ok": False, "message": "机械臂未使能，请先点击「上使能」", "arm": status}
         if action != "clear_estop" and status.get("estop_locked"):
             return {"ok": False, "message": "机械臂处于急停锁定，请先解除急停", "arm": status}
+        if action == "save_preset":
+            name = str(req.get("preset", "")).strip().lower()
+            known = {str(p.get("name", "")).lower() for p in status.get("presets") or []}
+            if name not in known:
+                return {"ok": False, "message": f"未知预设姿态: {name}", "arm": status}
 
         payload = dict(req)
         payload["action"] = action

@@ -36,6 +36,12 @@ def generate_launch_description():
         default_value=default_params,
         description='YAML parameters file for a2_arm_bridge',
     )
+    presets_file_arg = DeclareLaunchArgument(
+        'presets_file',
+        default_value='',
+        description='Robot-local YAML storing preset postures taught from the web console '
+                    '(empty disables saving)',
+    )
 
     piper_node = Node(
         package='piper',
@@ -64,6 +70,7 @@ def generate_launch_description():
                 'can_port': LaunchConfiguration('can_port'),
                 'piper_ns': LaunchConfiguration('piper_ns'),
                 'simulation_mode': LaunchConfiguration('simulation_mode'),
+                'presets_file': LaunchConfiguration('presets_file'),
             },
         ],
     )
@@ -74,6 +81,7 @@ def generate_launch_description():
         piper_ns_arg,
         gripper_exist_arg,
         params_file_arg,
+        presets_file_arg,
         piper_node,
         bridge_node,
     ])

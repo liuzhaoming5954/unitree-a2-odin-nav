@@ -20,7 +20,8 @@ a2_arm_bridge:
     # Safe Cartesian workspace box for XYZ incremental jogs [meters]
     workspace_min_xyz_m: [0.05, -0.50, -0.10]
     workspace_max_xyz_m: [0.62, 0.50, 0.70]
-    # Calibrate preset joint postures after inspecting physical zero posture on A2
+    # Default preset joint postures. Postures taught on the robot from the web console
+    # ("设为当前姿态") are stored in robots/a2/arm_presets.yaml and override these by name.
     presets_json: >
       [
         {"name": "stow", "label": "折叠收拢", "joints_rad": [0.0, 0.05, -0.05, 0.0, 0.30, 0.0], "gripper_m": 0.0},

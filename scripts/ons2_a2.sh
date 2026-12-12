@@ -114,7 +114,13 @@ PY
 ARM_CAN_PORT="${ARM_CAN_PORT:-${PROFILE_CAN_PORT:-can_piper}}"
 ARM_GRIPPER_EXIST="${PROFILE_ARM_GRIPPER:-true}"
 ARM_SIM="${ARM_SIM:-${PROFILE_ARM_SIM:-false}}"
-ARM_LAUNCH_CMD="ros2 launch a2_arm_bridge a2_arm.launch.py can_port:=${ARM_CAN_PORT} gripper_exist:=${ARM_GRIPPER_EXIST} simulation_mode:=${ARM_SIM}"
+# Robot-local store for preset postures taught from the web console (excluded from deploy_to_a2.sh);
+# skipped in simulation so simulated feedback is never recorded as a real posture.
+ARM_PRESETS_FILE_ARG=""
+if [[ "${ARM_SIM}" != "true" ]]; then
+  ARM_PRESETS_FILE_ARG=" presets_file:=${REPO_ROOT}/robots/a2/arm_presets.yaml"
+fi
+ARM_LAUNCH_CMD="ros2 launch a2_arm_bridge a2_arm.launch.py can_port:=${ARM_CAN_PORT} gripper_exist:=${ARM_GRIPPER_EXIST} simulation_mode:=${ARM_SIM}${ARM_PRESETS_FILE_ARG}"
 start_arm_window_if_enabled() {
   [[ "${WITH_ARM}" -eq 1 ]] || return 0
   if [[ "${ARM_SIM}" != "true" ]] && ! ip link show "${ARM_CAN_PORT}" >/dev/null 2>&1; then

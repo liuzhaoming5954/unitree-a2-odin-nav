@@ -270,6 +270,29 @@ class ArmControllerCore:
         if err:
             return finish(False, err)
 
+        if action == "save_preset":
+            # Teach: overwrite a preset with the posture currently reported by the arm. The node
+            # persists the returned "saved_preset"; the preset itself is live from here on.
+            preset_name = str(cmd.get("preset", "")).strip().lower()
+            presets = self.config.preset_map()
+            if preset_name not in presets:
+                return finish(False, f"未知预设姿态: {preset_name}")
+            if not self._has_joint_feedback:
+                return finish(False, "尚未收到机械臂关节角反馈")
+            if self._active_mode is not None:
+                return finish(False, "机械臂运动中，请等待停止后再记录当前姿态")
+            p = presets[preset_name]
+            joints, hit = self.clamp_joints(self.feedback_joints)
+            gripper, _ = _clamp(self.feedback_gripper, self.config.gripper_min_m, self.config.gripper_max_m)
+            p["joints_rad"] = joints
+            p["gripper_m"] = gripper
+            label = p.get("label", preset_name)
+            deg = " ".join(f"J{i + 1}={math.degrees(v):.1f}°" for i, v in enumerate(joints))
+            suffix = "（反馈超出限位，已按限位记录）" if hit else ""
+            res = finish(True, f"已将当前姿态记录为「{label}」：{deg}{suffix}")
+            res["saved_preset"] = {"name": preset_name, "joints_rad": list(joints), "gripper_m": gripper}
+            return res
+
         if action == "preset":
             preset_name = str(cmd.get("preset", "")).strip().lower()
             presets = self.config.preset_map()
@@ -462,7 +485,12 @@ class ArmControllerCore:
                 "yaw": round(self.feedback_pose[5], 4),
             },
             "presets": [
-                {"name": str(p["name"]), "label": str(p.get("label", p["name"]))}
+                {
+                    "name": str(p["name"]),
+                    "label": str(p.get("label", p["name"])),
+                    "joints_deg": [round(math.degrees(v), 1) for v in p["joints_rad"]],
+                    "gripper_mm": round(float(p.get("gripper_m", 0.0)) * 1000.0, 1),
+                }
                 for p in self.config.presets
             ],
             "last_cmd_id": self.last_cmd_id,
