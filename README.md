@@ -1,8 +1,8 @@
 # Unitree A2 管廊自主巡检导航 — 现场拉取、双仓同步与部署指南
 
-本分支（`docs`）归档宇树 A2 项目的详细设计、工程规则与现场运维手册；运行代码位于默认分支 `feat/unitree-a2`（基线标签 `unitree-a2-v1.5`，已扩展集成松灵 PiPER / PiPER-X 六轴机械臂 CAN 控制与 Web 控制台）。
+本分支（`docs`）归档宇树 A2 项目的详细设计、工程规则与现场运维手册；运行代码位于默认分支 `feat/unitree-a2`（基线标签 `unitree-a2-v1.5`，已扩展集成松灵 PiPER / PiPER-X 六轴机械臂 CAN 控制、预设位示教与 Web 控制台）。
 
-- [code_artifact.md](./code_artifact.md)：系统架构、DDS 正交双栈隔离、PiPER 机械臂接口契约与多机部署设计文档（v1.9）
+- [code_artifact.md](./code_artifact.md)：系统架构、DDS 正交双栈隔离、PiPER 机械臂接口契约与多机部署设计文档（v1.10）
 - [AGENTS.md](./AGENTS.md)：仓库目录边界、双仓协同纪律、安全红线与门禁规范
 
 ---
@@ -96,6 +96,7 @@ git clone --depth 1 https://gitee.com/yangrui7520/unitree_sdk2.git unitree_sdk2
      ssh unitree@<DOG_IP> 'docker exec ons2_a2_runtime bash -lc "tail -n 20 ~/a2_logs/arm.log ~/a2_logs/web_console.log"'
      ```
      浏览器打开 `http://<DOG_IP>:18090` → **「PiPER 机械臂控制」** 卡片：确认周边净空后点击 **「上使能」**，先选小步长测试 **「关节微调 (J1–J6)」**（`2°/5°/10°`）、**「末端 XYZ 点动」**（`1/3/5 cm`）、**「折叠收拢」** / **「作业预备位」** / **「回零位」** 与 **「夹爪张开」** / **「夹爪闭合」**；异常随时点 **「定姿暂停」**；**「失能」** 会弹出防坠落二次确认，请先 **「折叠收拢」** 或手扶支撑后再确认。
+     需要标定预设位时：把机械臂摆到目标姿态并停稳，点该预设位下的 **「设为当前姿态」**，确认后立即生效（记录当前 6 个关节角与夹爪开度）。3A 的启动命令未传 `presets_file`，示教结果重启后失效；需要落盘请改用 3C 一键启动，或在 3A 的 `ros2 launch a2_arm_bridge a2_arm.launch.py` 末尾追加 `presets_file:=/ws/Odin-Nav-Stack2/robots/a2/arm_presets.yaml`。落盘文件是 PC3 现场资产，不进仓库、不被 `deploy_to_a2.sh` 覆盖或删除，删除该文件即恢复默认预设位。
    - **3B) 底盘遥控 / 建图模式 + Web 控制台**（未接 ODIN1 雷达可将 `--no-rgb` 改为 `--mock-odin`；同时联调 PiPER 机械臂时在 `--no-rgb` 后追加 `--with-arm`，不写方括号）：
      ```bash
      ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "
@@ -105,6 +106,15 @@ git clone --depth 1 https://gitee.com/yangrui7520/unitree_sdk2.git unitree_sdk2
      "'
      ```
      浏览器打开 `http://<DOG_IP>:18090` → 点击 **「开启人工接管」** → 调小线/角速度并用 `W/S/A/D/Q/E` 测试前后、横移与转向及 `0.4 s` 松手停稳；物理遥控器始终保留最高优先级。
+   - **3C) 一键启动（日常推荐；在 PC3 宿主机执行，脚本自动进入容器；`--mapping` 遥控/建图模式 + 真实 ODIN1 + PiPER 机械臂桥 + Web 控制台 + Foxglove）**：
+     ```bash
+     ssh unitree@<DOG_IP> 'bash ~/Odin-Nav-Stack2/scripts/ons2_a2_web.sh start --dry-run'   # 只打印将传给 ons2_a2.sh 的参数，不启动任何进程
+     ssh unitree@<DOG_IP> 'bash ~/Odin-Nav-Stack2/scripts/ons2_a2_web.sh start'             # 启动并等待 Web 控制台 :18090 就绪
+     ssh unitree@<DOG_IP> 'bash ~/Odin-Nav-Stack2/scripts/ons2_a2_web.sh status'            # 查看会话窗口、端口与日志
+     ssh -t unitree@<DOG_IP> 'bash ~/Odin-Nav-Stack2/scripts/ons2_a2_web.sh attach'         # 进入 tmux 会话（Ctrl-b d 退出）
+     ssh unitree@<DOG_IP> 'bash ~/Odin-Nav-Stack2/scripts/ons2_a2_web.sh stop'               # 安全停机（StopMove + 机械臂定姿冻结 + 清理）
+     ```
+     不传 `--no-rgb` / `--with-rgb` 时相机开关沿用 `control_command.yaml`，画面用上位机 **「开启相机」** 按钮；未接 ODIN1 加 `--mock-odin`，不接机械臂加 `--no-arm`，需要降负载加 `--no-rgb`，其余参数透传给 `scripts/ons2_a2.sh`。启动不会让底盘站立、也不会使能机械臂；上位机操作同 3A/3B，此方式下示教的预设位写入 PC3 的 `robots/a2/arm_presets.yaml`，重启后保留。
 
 4. **分发地图、启动自主巡检与安全停机**：
    ```bash

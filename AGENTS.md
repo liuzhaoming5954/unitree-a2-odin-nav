@@ -15,14 +15,14 @@
 ### A2 专属允许创建与修改区
 所有新增源码、配置与脚本必须严格收敛在以下路径：
 - `Odin-Nav-Stack2/docker/a2/`（`Dockerfile.a2`、`docker-compose.a2.yml`）
-- `Odin-Nav-Stack2/robots/a2/`（`robot.yaml`、`robot_calibration.yaml`、`neupan/config.yaml`、`neupan/planner.yaml`）
+- `Odin-Nav-Stack2/robots/a2/`（`robot.yaml`、`robot_calibration.yaml`、`neupan/config.yaml`、`neupan/planner.yaml`、`arm_presets.yaml`（Web 控制台示教的机械臂预设位，PC3 运行时生成））
 - `Odin-Nav-Stack2/ros2_ws/src/a2_cmd_vel_bridge/`
 - `Odin-Nav-Stack2/ros2_ws/src/a2_arm_bridge/`
 - `Odin-Nav-Stack2/ros2_ws/src/piper_msgs/`（最小 vendoring 自 `agilexrobotics/piper_ros` `humble` 分支的 PiPER 接口包）
 - `Odin-Nav-Stack2/ros2_ws/src/piper/`（PiPER SocketCAN 单臂驱动及 Jazzy 兼容补丁）
 - `Odin-Nav-Stack2/ros2_ws/src/inspection_hook/`
 - `Odin-Nav-Stack2/web_console/`（PC3 上位机控制台与 PiPER 机械臂交互扩展）
-- `Odin-Nav-Stack2/scripts/` 下 A2 专属脚本（`ons2_a2.sh`、`ons2_a2_stop.sh`、`deploy_to_a2.sh`、`install_odin_udev.sh`、`install_piper_can.sh`、`verify_a2.sh`）
+- `Odin-Nav-Stack2/scripts/` 下 A2 专属脚本（`ons2_a2.sh`、`ons2_a2_web.sh`、`ons2_a2_stop.sh`、`deploy_to_a2.sh`、`install_odin_udev.sh`、`install_piper_can.sh`、`verify_a2.sh`）
 - 工作区根目录辅助与文档：`sync_a2_remotes.sh`（GitHub + Gitee 双仓同步脚本）、`AGENTS.md`、`code_artifact.md`
 
 ### 例外审批与 Git 分支与双仓协同
@@ -46,7 +46,7 @@
 - **零宿主机路径硬编码**：
   - 所有 Launch、配置文件与脚本禁止硬编码本机或 PC3 的用户名/绝对路径（如 `/home/<user>/...`），统一使用 `ament_index_python`（`get_package_share_directory` / `FindPackageShare`）、相对仓库根路径或容器内固定挂载路径 `/ws/Odin-Nav-Stack2`。
 - **现场资产与部署隔离**：
-  - PC3 现场实测的传感器外参（`robots/a2/robot_calibration.yaml`）、实机网卡配置、地图数据（`customer_file/`、`ros2_ws/src/map_planner/maps/*.{pgm,yaml}`）以及运行时驱动产物（`ros2_ws/src/odin_ros_driver/config/calib.yaml`、`control_command.yaml.orig`）属于现场独占资产，`scripts/deploy_to_a2.sh` 执行 `rsync` 同步时必须跳过/排除覆盖与删除这些文件。
+  - PC3 现场实测的传感器外参（`robots/a2/robot_calibration.yaml`）、示教落盘的机械臂预设位（`robots/a2/arm_presets.yaml`）、实机网卡配置、地图数据（`customer_file/`、`ros2_ws/src/map_planner/maps/*.{pgm,yaml}`）以及运行时驱动产物（`ros2_ws/src/odin_ros_driver/config/calib.yaml`、`control_command.yaml.orig`）属于现场独占资产，`scripts/deploy_to_a2.sh` 执行 `rsync` 同步时必须跳过/排除覆盖与删除这些文件。
 
 ---
 
@@ -64,7 +64,7 @@
 - `a2_cmd_vel_bridge` 必须保持**纯控制逻辑层与硬件 SDK 封装层分离**（`ChassisSdk` 抽象基类 + `UnitreeA2Sdk` 实现）：
   - 必须支持 `-DSIMULATION_MODE=ON` 编译并在无真机 SDK / 网卡环境下运行单元测试。
   - 凡修改速度限幅、死区（`0.02`）、看门狗超时（`0.4 s`）、`/a2/estop` 软件急停、信号退出停机（`StopMove()`）或状态机流转，均须同步补充/更新 `test_a2_bridge.cpp`，确保在本机通过 `./scripts/verify_a2.sh`（或 `colcon test --packages-select a2_cmd_vel_bridge inspection_hook a2_arm_bridge`）全部通过；修改 `web_console` 须通过 `pytest web_console/tests`。
-  - 每次变更部署脚本、容器编排或同步脚本后，须通过 `./scripts/verify_a2.sh` 验证 Compose `init: true`、脚本 CLI 参数与现场排除规则、USB/CAN 稳定性目标及 GitHub/Gitee 隔离边界。
+  - 每次变更部署脚本、容器编排或同步脚本后，须通过 `./scripts/verify_a2.sh` 验证 Compose `init: true`、脚本 CLI 参数（含 `ons2_a2_web.sh --dry-run` 打印的默认启动参数）与现场排除规则、USB/CAN 稳定性目标及 GitHub/Gitee 隔离边界。
 - **实机安全红线**：
   - 默认 `stand_on_start: false`，禁止节点启动时自动执行 `StandUp()` 或主动发出非零速度指令。
   - 保持宇树物理遥控器最高优先级；软件急停触发或进程退出时必须显式调用 `StopMove()`。

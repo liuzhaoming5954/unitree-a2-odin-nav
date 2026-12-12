@@ -4,7 +4,7 @@
 **基础框架**：`ManifoldTechLtd/Odin-Nav-Stack2`（ONS2） + `unitreerobotics/unitree_sdk2` + `agilexrobotics/piper_ros`（`humble` 分支最小 vendoring + ROS 2 Jazzy 适配）  
 **应用场景**：1 km 地下综合管廊（含上下斜坡、窄通道、弱网环境）  
 **开发与部署模式**：本机（`x86_64`）开发与离线回放验证 → 部署至 A2 PC3（ARM64 8 核 Cortex‑A78AE，Jetson L4T `R36.5.0`）容器化全机载自主运行  
-**文档版本**：v1.9（新增松灵 PiPER 机械臂 PC3 `gs_usb.ko` CAN 驱动、`piper_msgs`/`piper`/`a2_arm_bridge` 桥接包、`web_console` 上位机机械臂控制面板与 HTTP API、`--with-arm`/`--with-can` 启停部署与 `verify_a2.sh` 校验同步）
+**文档版本**：v1.10（新增上位机一键启动器 `ons2_a2_web.sh`、PiPER 预设位示教与现场存储（`save_preset`、Launch 参数 `presets_file`、`robots/a2/arm_presets.yaml`）及对应门禁与部署排除规则；v1.9 新增松灵 PiPER 机械臂 PC3 `gs_usb.ko` CAN 驱动、`piper_msgs`/`piper`/`a2_arm_bridge` 桥接包、`web_console` 上位机机械臂控制面板与 HTTP API、`--with-arm`/`--with-can` 启停部署与 `verify_a2.sh` 校验同步）
 
 ---
 
@@ -116,6 +116,7 @@ Odin-Nav-Stack2/
 ├── scripts/
 │   ├── ons2_a2.sh                       # A2 整栈一键启动脚本（参考 ons2_sw01.sh，复用 ons2_lib.sh）
 │   ├── ons2_a2_stop.sh                  # A2 整栈停止脚本（参考 ons2_sw01_stop.sh）
+│   ├── ons2_a2_web.sh                   # 上位机一键启动器：默认真实 ODIN1 + 底盘桥 + PiPER 机械臂桥 + Web 控制台 + Foxglove（--dry-run 仅打印参数）
 │   ├── deploy_to_a2.sh                  # 本机一键 rsync 同步至 PC3（默认 unitree@192.168.1.4，支持 --build / --build-all）
 │   ├── install_odin_udev.sh             # PC3 宿主机安装 ODIN1 USB udev（权限/禁挂起）、usbfs_memory_mb 持久化与 5000M 校验脚本
 │   ├── install_piper_can.sh             # PC3 宿主机编译/加载 gs_usb.ko 并固化 99-piper-can.rules (can_piper @ 1 Mbps)
@@ -126,6 +127,7 @@ Odin-Nav-Stack2/
 │       ├── .gitignore                   # 忽略现场独占 robot_calibration.yaml 与合并文件 .robot_effective.yaml
 │       ├── robot.yaml                   # 尺寸、默认外参、bridge.ros2 参数、高度切片与规划器配置
 │       ├── robot_calibration.yaml.example # PC3 现场标定覆写模板（复制为 robot_calibration.yaml，同步时跳过）
+│       ├── arm_presets.yaml             # [现场生成] Web 控制台示教的机械臂预设位（部署同步时排除，删除即恢复默认值）
 │       └── neupan/
 │           ├── config.yaml              # NeuPAN ROS 适配参数（参考 robots/sw01/neupan/config.yaml）
 │           └── planner.yaml             # NeuPAN MPC 与解析 DUNE 外形（参考 robots/sw01/neupan/planner.yaml）
@@ -165,12 +167,15 @@ Odin-Nav-Stack2/
         ├── piper_msgs/                  # [CMake/rosidl] PiPER 机械臂消息与使能服务（PiperStatusMsg, PosCmd, Enable）
         ├── piper/                       # [Python] PiPER SocketCAN 驱动节点（补丁：exit_on_can_loss=False、gripper 限幅顺序修复）
         └── a2_arm_bridge/               # [Python] /a2/arm/* <-> /piper/* 安全限幅、轨迹插值、急停定姿与仿真桥接
-            ├── config/arm_params.yaml   # 关节角/工作空间边界、单步点动阈值与 stow/ready/zero 预设位
-            ├── launch/a2_arm.launch.py  # 拉起 /piper/piper_single_ctrl（默认 auto_enable=false）与 a2_arm_bridge
+            ├── config/arm_params.yaml   # 关节角/工作空间边界、单步点动阈值与 stow/ready/zero 默认预设位（可被示教值按名覆盖）
+            ├── launch/a2_arm.launch.py  # 拉起 /piper/piper_single_ctrl（默认 auto_enable=false）与 a2_arm_bridge；presets_file 指定示教存储文件
             ├── a2_arm_bridge/
-            │   ├── arm_logic.py         # 纯逻辑状态机、XYZ/关节平滑插值与四元数->欧拉角
+            │   ├── arm_logic.py         # 纯逻辑状态机、XYZ/关节平滑插值、四元数->欧拉角与 save_preset 示教
+            │   ├── preset_store.py      # 示教预设位的现场存储（原子写入、启动时按名合并）
             │   └── a2_arm_bridge_node.py
-            └── test/test_a2_arm_bridge.py
+            └── test/
+                ├── test_a2_arm_bridge.py # Launch 参数、使能/停止服务与示教落盘/重载的节点级测试
+                └── test_arm_presets.py   # 示教逻辑与存储模块单测（不依赖 ROS）
 ```
 
 ---
@@ -265,12 +270,16 @@ Odin-Nav-Stack2/
   - 严格默认 `auto_enable: false` 与平滑速度插值（`50 Hz` 控制循环，工作空间与单步 XYZ / 关节偏移双重限幅）；
   - 订阅 `/emergency_stop`（`Bool`）：触发急停时**立即以当前关节反馈覆盖目标保持定姿（防无抱闸关节坠落）**而非盲目断使能；`ons2_a2_stop.sh` 先发 `SIGINT` 触发 `freeze_on_shutdown()`；
   - 对外接口（FastDDS `ROS_DOMAIN_ID=98`）：
-    - Pub `/a2/arm/state`（`std_msgs/String`，JSON 状态：连线/使能/忙碌/急停/关节角/夹爪开度/末端 XYZ/预设位列表）
-    - Sub `/a2/arm/command`（`std_msgs/String`，JSON 命令：`preset`、`jog_xyz`、`jog_joint`、`gripper`、`stop`）
+    - Pub `/a2/arm/state`（`std_msgs/String`，JSON 状态：连线/使能/忙碌/急停/关节角/夹爪开度/末端 XYZ/预设位列表（含各预设位已记录的 `joints_deg` / `gripper_mm`））
+    - Sub `/a2/arm/command`（`std_msgs/String`，JSON 命令：`preset`、`save_preset`、`jog_xyz`、`jog_joint`、`gripper`、`stop`）
     - Srv `/a2/arm/enable`（`std_srvs/SetBool`）、`/a2/arm/stop`（`std_srvs/Trigger`）
+- **预设位示教与现场存储（`save_preset`）**：
+  - `stow` / `ready` / `zero` 的默认姿态在 `config/arm_params.yaml` 的 `presets_json`；Web 控制台「设为当前姿态」下发 `{"action": "save_preset", "preset": "<name>"}`，桥接节点把当前 `J1`–`J6` 关节反馈与夹爪开度写入该预设位并立即生效（之后执行 `preset` 即运动到新姿态）。
+  - 安全门控：要求机械臂在线、已使能、未处于急停锁定且未在运动；反馈超出关节软限位或夹爪量程时按限位截断（关节被截断时在回执中注明）。
+  - 现场存储：节点参数 `presets_file`（Launch 参数，由 `ons2_a2.sh` 传入 `${REPO_ROOT}/robots/a2/arm_presets.yaml`；`--sim-arm` 时不传，避免把仿真姿态落盘）指向机器人本地 YAML。`preset_store.py` 以临时文件 + `os.replace` 原子写入，只保存示教过的预设位，启动时按 `name` 覆盖默认值（顺序与按钮文字仍跟随默认配置）。该文件属于现场独占资产，`deploy_to_a2.sh` 的 rsync 已排除；删除即恢复默认值。写盘失败不影响本次生效，仅在回执中提示「重启后失效」。
 - **Web 控制台交互（`web_console` `:18090`）**：
   - 后端新增 `web_console/arm.py`（`ArmController`）与 `POST /api/arm/enable`、`POST /api/arm/stop`、`POST /api/arm/command`，状态同步合入 `GET /api/state`（`arm` 字段）；
-  - 前端 `#armCard` 仅提供人工操控按钮：**上使能 / 去使能（带防坠落确认） / 定姿暂停 / 折叠收拢与预设位置（`stow` / `ready` / `zero`） / 末端 XYZ ± 点动（`1/3/5 cm`） / `J1`–`J6` 关节微调（`2°/5°/10°`） / 夹爪张开与闭合**，保持与 `inspection_hook` 解耦，未带 `--with-arm` 启动时不影响底盘与其它机型操作。
+  - 前端 `#armCard` 仅提供人工操控按钮：**上使能 / 去使能（带防坠落确认） / 定姿暂停 / 折叠收拢与预设位置（`stow` / `ready` / `zero`） / 末端 XYZ ± 点动（`1/3/5 cm`） / `J1`–`J6` 关节微调（`2°/5°/10°`） / 夹爪张开与闭合**，以及每个预设位下的 **「设为当前姿态」**（显示该预设位已记录的关节角与夹爪开度；确认框对比当前姿态与原记录，「折叠收拢」额外给出防坠落提醒；提交后轮询 `/a2/arm/state` 的 `last_cmd_id` 并以桥接回执提示结果），保持与 `inspection_hook` 解耦，未带 `--with-arm` 启动时不影响底盘与其它机型操作。
 
 ---
 
@@ -288,6 +297,10 @@ Odin-Nav-Stack2/
      - 窗口 `mission`：`mission_manager.launch.py`
      - 窗口 `atomic` / `waypoint` / `inspection`：`atomic_move.launch.py`、`waypoint_goal_bridge.py`、`mock_inspection_node.py`
      - 窗口 `rosbridge` / `foxglove` / `web_console`：`:9090`、`:8765` 与 `web_console/run.py`（`:18090`）
+3. **上位机一键启动（`scripts/ons2_a2_web.sh`）**：
+   - 在 PC3 宿主机执行时自动 `docker exec` 进入容器再执行自身，子命令 `start`（默认）/ `status` / `attach` / `stop`；`stop` 委托 `scripts/ons2_a2_stop.sh`。
+   - `start` 默认委托 `scripts/ons2_a2.sh --mapping --with-web --with-arm`（真实 ODIN1 + 底盘桥 + PiPER 机械臂桥 + Web 控制台 + Foxglove，不改 RGB/DTOF 开关，相机画面由上位机「开启相机」按钮控制），等待 `:18090` 就绪后打印访问地址与安全提示（启动不会行走底盘、也不会使能机械臂）。
+   - `--mock-odin` 改用模拟雷达，`--no-arm` 不启机械臂，`--no-rgb` / `--with-rgb` 及其余参数原样透传；`--dry-run` 在进入容器前处理，只打印最终传给 `ons2_a2.sh` 的参数，无任何副作用（`verify_a2.sh` 以此校验默认行为）。
 
 ---
 
@@ -409,7 +422,7 @@ bridge:
     tmux new-window -t ons2_a2 -n web '\''python3 -m web_console.run --port 18090 2>&1 | tee ~/a2_logs/web_console.log'\''
   "'
   # 核查日志：ssh unitree@<DOG_IP> 'docker exec ons2_a2_runtime bash -lc "tail -n 20 ~/a2_logs/arm.log ~/a2_logs/web_console.log"'
-  # 打开 http://<DOG_IP>:18090 ->「PiPER 机械臂控制」卡片 -> 确认净空后点击「上使能」-> 小步长测试「关节微调 (J1–J6)」「末端 XYZ 点动」「折叠收拢」「夹爪张开/闭合」；去使能前请先「折叠收拢」或做好支撑
+  # 打开 http://<DOG_IP>:18090 ->「PiPER 机械臂控制」卡片 -> 确认净空后点击「上使能」-> 小步长测试「关节微调 (J1–J6)」「末端 XYZ 点动」「折叠收拢」「夹爪张开/闭合」；需要标定预设位时摆好姿态并停稳后点该预设位下的「设为当前姿态」；去使能前请先「折叠收拢」或做好支撑
 
   # 4B) 底盘遥控 / 建图模式 + Web 控制台（若暂未接 ODIN1 可把 --no-rgb 改为 --mock-odin；同时联调 PiPER 机械臂时在 --no-rgb 后追加 --with-arm，不写方括号）：
   ssh unitree@<DOG_IP> 'docker exec -d ons2_a2_runtime bash -lc "
@@ -424,6 +437,13 @@ bridge:
 
   # 4D) 安全停机（发送 SIGINT 触发底盘 StopMove 与机械臂定姿冻结，并清理后台节点）
   ssh unitree@<DOG_IP> 'docker exec ons2_a2_runtime bash -lc "cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2_stop.sh"'
+
+  # 4E) 一键启动（在 PC3 宿主机执行，自动进入容器；默认 = 真实 ODIN1 + 底盘桥 + PiPER 机械臂桥 + Web 控制台 + Foxglove，不改图像开关）：
+  ssh unitree@<DOG_IP> 'bash ~/Odin-Nav-Stack2/scripts/ons2_a2_web.sh start --dry-run'   # 只打印将执行的参数，不启动任何进程
+  ssh unitree@<DOG_IP> 'bash ~/Odin-Nav-Stack2/scripts/ons2_a2_web.sh start'             # 启动并等待 :18090 就绪
+  ssh unitree@<DOG_IP> 'bash ~/Odin-Nav-Stack2/scripts/ons2_a2_web.sh status'            # 查看会话窗口、端口与日志
+  ssh unitree@<DOG_IP> 'bash ~/Odin-Nav-Stack2/scripts/ons2_a2_web.sh stop'               # 等价于 4D
+  # 未接 ODIN1 追加 --mock-odin；不接机械臂追加 --no-arm；需要降负载追加 --no-rgb
   ```
 
 #### 1. 新机器狗从零上线详细步骤与机制说明
@@ -488,9 +508,13 @@ cd /ws/Odin-Nav-Stack2
 
 # [Step C] PC3 容器内：启动建图或巡检闭环
 # 支持 --mapping / --with-web / --with-arm / --can-port=can_piper / --sim-arm / --no-rgb / --with-rgb / --mock-odin / --skip-reloc
+# --with-arm（非 --sim-arm）时向 a2_arm.launch.py 传入 presets_file:=<仓库根>/robots/a2/arm_presets.yaml，用于保存 Web 控制台示教的预设位
 docker exec -it ons2_a2_runtime bash -lc "
   cd /ws/Odin-Nav-Stack2 && bash scripts/ons2_a2.sh --map=<NAME> --no-rgb --with-web --with-arm
 "
+
+# [Step C'] 一键启动遥控/建图模式 + 真实 ODIN1 + PiPER 机械臂 + Web 控制台（在 PC3 宿主机执行，自动进入容器；status / attach / stop 同理）：
+# ssh unitree@<DOG_IP> 'bash ~/Odin-Nav-Stack2/scripts/ons2_a2_web.sh start'
 
 # 如已在 PC3 本机终端仅单测 PiPER 机械臂与 Web 控制台（见上方步骤 4A 远程完整写法，不启底盘/ODIN1）：
 # docker exec -d ons2_a2_runtime bash -lc "source /opt/ros/jazzy/setup.bash && source /ws/Odin-Nav-Stack2/ros2_ws/install/setup.bash && export ROS_DOMAIN_ID=98 RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST && unset CYCLONEDDS_URI && export PYTHONPATH=/ws/Odin-Nav-Stack2/scripts/lib:/ws/Odin-Nav-Stack2/NeuPAN:/ws/Odin-Nav-Stack2:\${PYTHONPATH:-} && cd /ws/Odin-Nav-Stack2 && mkdir -p ~/a2_logs && tmux new-session -d -s ons2_a2 'ros2 launch a2_arm_bridge a2_arm.launch.py 2>&1 | tee ~/a2_logs/arm.log' && tmux new-window -t ons2_a2 -n web 'python3 -m web_console.run --port 18090 2>&1 | tee ~/a2_logs/web_console.log'"
@@ -511,7 +535,7 @@ docker exec -it ons2_a2_runtime bash -lc "
 | 阶段 | 执行环境与动作 | 通过标准 |
 |---|---|---|
 | **Stage 0：本机离线仿真** | 本机环境回放实采 ODIN1 管廊 rosbag，运行 `SIMULATION_MODE=ON` 的 `a2_cmd_vel_bridge`、`a2_arm_bridge`、`ons2_bringup` 与 `inspection_hook` | 1. `./scripts/verify_a2.sh` 全门禁通过（`a2_cmd_vel_bridge`、`inspection_hook`、`a2_arm_bridge` 与 `web_console/tests` 0 失败 0 跳过）；<br>2. 回放斜坡段时 `/scan` 无地面误检，下发测试任务后 `mock_inspection_node` 在 `DWELLING` 状态正常触发。 |
-| **Stage 1：PC3 驱动与桥接** | 在 PC3 容器内启动 `odin1_ros2.launch.py`、`a2_control.launch.py`、`a2_arm.launch.py` 与 `web_console` | 1. PC3 容器内稳定读取 ODIN1，`can_piper`（`1 Mbps`）就绪且与 `can0` 隔离；未上电时 `piper_single_ctrl` 优雅等待；<br>2. FastDDS（`ROS_DOMAIN_ID=98`）与 `unitree_sdk2`（`br0` / Domain 0）无库冲突，前后/横移/旋转方向与 ROS 右手系一致；<br>3. 停发 `/cmd_vel` 或触发 `/a2/estop` 后底盘 `0.5 s` 内停稳，机械臂就地定姿冻结不坠落，网页端使能/折叠/点动/关节微调/夹爪控制响应正常（**✅ `#1` 机 `192.168.1.4` ODIN1/PiPER-X 全链路及 `#2` 机 `192.168.1.212` 离线镜像复制部署与无机械臂底盘 Web 遥控均已实机通过**）。 |
+| **Stage 1：PC3 驱动与桥接** | 在 PC3 容器内启动 `odin1_ros2.launch.py`、`a2_control.launch.py`、`a2_arm.launch.py` 与 `web_console` | 1. PC3 容器内稳定读取 ODIN1，`can_piper`（`1 Mbps`）就绪且与 `can0` 隔离；未上电时 `piper_single_ctrl` 优雅等待；<br>2. FastDDS（`ROS_DOMAIN_ID=98`）与 `unitree_sdk2`（`br0` / Domain 0）无库冲突，前后/横移/旋转方向与 ROS 右手系一致；<br>3. 停发 `/cmd_vel` 或触发 `/a2/estop` 后底盘 `0.5 s` 内停稳，机械臂就地定姿冻结不坠落，网页端使能/折叠/点动/关节微调/夹爪控制响应正常（**✅ `#1` 机 `192.168.1.4` ODIN1/PiPER-X 全链路及 `#2` 机 `192.168.1.212` 离线镜像复制部署与无机械臂底盘 Web 遥控均已实机通过**）；<br>4. 网页端「设为当前姿态」示教后预设位立即生效并写入 `robots/a2/arm_presets.yaml`，重启后仍为示教值；删除该文件后恢复默认值。 |
 | **Stage 2：短距与斜坡** | PC3 实机录制 30 m（含 1 个上下斜坡）地图（`.bin` + `.pgm/.yaml`），启动 `scripts/ons2_a2.sh` | 1. ODIN1 重定位（Gate 2）无跳变；<br>2. 上坡过程不被 `pc_to_scan` 误检为障碍物；<br>3. 窄道内无反复倒车死锁；实测 Jetson PC3 上 NeuPAN 单步推理耗时接近参考基线（约 30–40 ms）。 |
 | **Stage 3：巡检与断网** | Web 控制台（`:18090`）下发 3–5 个含 `dwell_sec` 航点任务，中途断开外部 Wi-Fi（`192.168.1.4`）/ 调试网线 | 1. 到达各航点进入 `DWELLING` 后正常触发 `mock_inspection_node` 日志；<br>2. 断网后 PC3 独立完成剩余航点并自动返航。 |
 | **Stage 4：长距验证** | 100 m → 300 m → 1 km 分段建图与重定位测试 | 确认长直管廊纵向漂移可控，PC3（15 GiB 内存 + ARM64 8 核）内存与 CPU 占用稳定。 |
