@@ -121,6 +121,37 @@ def test_arm_controller_safety_gates_and_publish():
     assert isinstance(stop_res["arm"], dict)
 
 
+def test_arm_controller_hold_jog_needs_motion_gates_but_release_does_not():
+    sent = []
+    ctrl = ArmController(publish_cmd_fn=sent.append, state_timeout_sec=2.0)
+    hold = {"action": "jog_joint_hold", "joint": 1, "dir": 1, "hold": True}
+
+    # Starting / refreshing a hold is a motion command
+    ctrl.update_state_json(_online_state(enabled=False), now=10.0)
+    denied = ctrl.execute_command(dict(hold), now=10.5)
+    assert denied["ok"] is False and "未使能" in denied["message"]
+    ctrl.update_state_json(_online_state(estop_locked=True), now=10.0)
+    denied = ctrl.execute_command(dict(hold), now=10.5)
+    assert denied["ok"] is False and "急停锁定" in denied["message"]
+    assert sent == []
+
+    # Releasing must still reach the bridge while estop-locked, otherwise the joint keeps moving
+    release = {"action": "jog_joint_hold", "joint": 1, "dir": 1, "hold": False, "press_id": 3}
+    res = ctrl.execute_command(dict(release), now=10.5)
+    assert res["ok"] is True and res["cmd_id"].startswith("arm-")
+    assert json.loads(sent[0]) == dict(release, cmd_id="arm-1")
+
+    ctrl.update_state_json(_online_state(), now=10.0)
+    started = dict(hold, joint=5, dir=-1, press_id=4)
+    res = ctrl.execute_command(started, now=10.5)
+    assert res["ok"] is True
+    assert json.loads(sent[1]) == dict(started, cmd_id="arm-2")
+
+    # Offline there is no bridge to talk to, held or released
+    assert ctrl.execute_command(dict(release), now=20.0)["ok"] is False
+    assert len(sent) == 2
+
+
 def test_http_endpoints_and_html_contain_arm_controls():
     hub = MonitorStateHub()
     enable_calls = []
@@ -148,7 +179,8 @@ def test_http_endpoints_and_html_contain_arm_controls():
     try:
         with urllib.request.urlopen(f"{base}/", timeout=3.0) as resp:
             html = resp.read().decode("utf-8")
-        for marker in ('id="armCard"', "上使能", "折叠收拢", "设为当前姿态", "末端 XYZ 点动", "关节微调", "夹爪张开", "夹爪闭合"):
+        for marker in ('id="armCard"', "上使能", "折叠收拢", "设为当前姿态", "末端 XYZ 点动", "关节微调", "夹爪张开", "夹爪闭合",
+                       "jog_joint_hold", "按住持续运动"):
             assert marker in html
 
         code, state = _http_json(f"{base}/api/state")

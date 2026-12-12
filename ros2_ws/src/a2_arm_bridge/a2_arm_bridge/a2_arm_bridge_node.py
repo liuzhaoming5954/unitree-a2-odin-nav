@@ -48,6 +48,8 @@ class A2ArmBridgeNode(Node):
         self.declare_parameter("max_gripper_speed_m_s", 0.08)
         self.declare_parameter("max_xyz_step_m", 0.05)
         self.declare_parameter("max_joint_step_rad", 0.25)
+        self.declare_parameter("jog_hold_timeout_sec", 0.3)
+        self.declare_parameter("jog_hold_max_tracking_error_rad", 0.10)
         self.declare_parameter("joint_limits_min_rad", list(DEFAULT_JOINT_MIN_RAD))
         self.declare_parameter("joint_limits_max_rad", list(DEFAULT_JOINT_MAX_RAD))
         self.declare_parameter("gripper_min_m", 0.0)
@@ -83,6 +85,8 @@ class A2ArmBridgeNode(Node):
             max_gripper_speed_m_s=float(self.get_parameter("max_gripper_speed_m_s").value),
             max_xyz_step_m=float(self.get_parameter("max_xyz_step_m").value),
             max_joint_step_rad=float(self.get_parameter("max_joint_step_rad").value),
+            jog_hold_timeout_sec=float(self.get_parameter("jog_hold_timeout_sec").value),
+            jog_hold_max_tracking_error_rad=float(self.get_parameter("jog_hold_max_tracking_error_rad").value),
             joint_limits_min_rad=tuple(float(x) for x in self.get_parameter("joint_limits_min_rad").value),
             joint_limits_max_rad=tuple(float(x) for x in self.get_parameter("joint_limits_max_rad").value),
             gripper_min_m=float(self.get_parameter("gripper_min_m").value),

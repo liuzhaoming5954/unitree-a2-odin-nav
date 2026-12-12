@@ -12,6 +12,11 @@ a2_arm_bridge:
     max_gripper_speed_m_s: 0.08
     max_xyz_step_m: 0.05
     max_joint_step_rad: 0.25
+    # Press-and-hold joint jog from the web console. It stops on its own once its keepalives stop for
+    # this long (closed tab, lost network), or once the arm trails its command by more than this angle
+    # (blocked joint). Both apply to the manual hold only; clicked jogs and presets are unchanged.
+    jog_hold_timeout_sec: 0.3
+    jog_hold_max_tracking_error_rad: 0.10
     # PiPER-X (S-V1.9-1) firmware joint limits in radians [min, max] for J1..J6
     joint_limits_min_rad: [-2.618, 0.0, -2.967, -1.553, -1.553, -2.967]
     joint_limits_max_rad: [2.618, 3.141, 0.0, 1.553, 1.553, 2.967]
