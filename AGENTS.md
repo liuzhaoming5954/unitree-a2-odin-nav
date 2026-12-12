@@ -69,6 +69,7 @@
   - 默认 `stand_on_start: false`，禁止节点启动时自动执行 `StandUp()` 或主动发出非零速度指令。
   - 保持宇树物理遥控器最高优先级；软件急停触发或进程退出时必须显式调用 `StopMove()`。
   - PiPER 机械臂严格保持 `auto_enable: false` 与 `exit_on_can_loss: false`（未上电时优雅等待），`a2_arm_bridge` 内部锁必须可重入（`RLock`）且严禁持锁发布 DDS/阻塞 RPC，急停或 `ons2_a2_stop.sh` SIGINT 时就地定姿冻结而不突然断使能，去使能前须弹出防坠落二次确认，且禁止往 `inspection_hook` 自动注入巡检触发臂动流程。
+  - 按住连续点动（`jog_joint_hold`）必须保留保活超时（`jog_hold_timeout_sec`）与跟随偏差保护（`jog_hold_max_tracking_error_rad`）的自动停止逻辑，`stop`/急停/去使能必须能立即结束按住，松开命令（`hold: false`）不得被使能或急停门控拦截。
 
 ---
 

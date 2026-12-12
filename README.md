@@ -2,7 +2,7 @@
 
 本分支（`docs`）归档宇树 A2 项目的详细设计、工程规则与现场运维手册；运行代码位于默认分支 `feat/unitree-a2`（基线标签 `unitree-a2-v1.5`，已扩展集成松灵 PiPER / PiPER-X 六轴机械臂 CAN 控制、预设位示教与 Web 控制台）。
 
-- [code_artifact.md](./code_artifact.md)：系统架构、DDS 正交双栈隔离、PiPER 机械臂接口契约与多机部署设计文档（v1.10）
+- [code_artifact.md](./code_artifact.md)：系统架构、DDS 正交双栈隔离、PiPER 机械臂接口契约与多机部署设计文档（v1.11）
 - [AGENTS.md](./AGENTS.md)：仓库目录边界、双仓协同纪律、安全红线与门禁规范
 
 ---
@@ -95,7 +95,7 @@ git clone --depth 1 https://gitee.com/yangrui7520/unitree_sdk2.git unitree_sdk2
      # 查验启动日志：
      ssh unitree@<DOG_IP> 'docker exec ons2_a2_runtime bash -lc "tail -n 20 ~/a2_logs/arm.log ~/a2_logs/web_console.log"'
      ```
-     浏览器打开 `http://<DOG_IP>:18090` → **「PiPER 机械臂控制」** 卡片：确认周边净空后点击 **「上使能」**，先选小步长测试 **「关节微调 (J1–J6)」**（`2°/5°/10°`）、**「末端 XYZ 点动」**（`1/3/5 cm`）、**「折叠收拢」** / **「作业预备位」** / **「回零位」** 与 **「夹爪张开」** / **「夹爪闭合」**；异常随时点 **「定姿暂停」**；**「失能」** 会弹出防坠落二次确认，请先 **「折叠收拢」** 或手扶支撑后再确认。
+     浏览器打开 `http://<DOG_IP>:18090` → **「PiPER 机械臂控制」** 卡片：确认周边净空后点击 **「上使能」**，先选小步长测试 **「关节微调 (J1–J6)」**（`2°/5°/10°`；按住可持续运动、松开即停，断网约 `0.3 s` 后自动停）、**「末端 XYZ 点动」**（`1/3/5 cm`）、**「折叠收拢」** / **「作业预备位」** / **「回零位」** 与 **「夹爪张开」** / **「夹爪闭合」**；异常随时点 **「定姿暂停」**；**「失能」** 会弹出防坠落二次确认，请先 **「折叠收拢」** 或手扶支撑后再确认。
      需要标定预设位时：把机械臂摆到目标姿态并停稳，点该预设位下的 **「设为当前姿态」**，确认后立即生效（记录当前 6 个关节角与夹爪开度）。3A 的启动命令未传 `presets_file`，示教结果重启后失效；需要落盘请改用 3C 一键启动，或在 3A 的 `ros2 launch a2_arm_bridge a2_arm.launch.py` 末尾追加 `presets_file:=/ws/Odin-Nav-Stack2/robots/a2/arm_presets.yaml`。落盘文件是 PC3 现场资产，不进仓库、不被 `deploy_to_a2.sh` 覆盖或删除，删除该文件即恢复默认预设位。
    - **3B) 底盘遥控 / 建图模式 + Web 控制台**（未接 ODIN1 雷达可将 `--no-rgb` 改为 `--mock-odin`；同时联调 PiPER 机械臂时在 `--no-rgb` 后追加 `--with-arm`，不写方括号）：
      ```bash
