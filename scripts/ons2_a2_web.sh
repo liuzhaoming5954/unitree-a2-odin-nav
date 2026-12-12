@@ -2,6 +2,8 @@
 # One-click web console (上位机) launcher for the Unitree A2 ONS2 stack.
 # Runs on the PC3 host (re-executes itself inside ons2_a2_runtime) or inside the container.
 # Stack bring-up/teardown is delegated to scripts/ons2_a2.sh and scripts/ons2_a2_stop.sh.
+# Default start launches the hardware Odin1 driver, chassis bridge, PiPER arm bridge,
+# web console and Foxglove; the RGB/DTOF stream flags are left as configured.
 
 set -euo pipefail
 
@@ -21,14 +23,20 @@ One-click launcher for the ONS2 web console (上位机) of the Unitree A2 stack.
 Runs on the PC3 host (jumps into container ${CONTAINER}) or inside the container.
 
 Commands:
-  start   (default) Launch mapping/teleop stack + web console, wait until :${WEB_PORT} is ready
+  start   (default) Launch hardware Odin1 + chassis bridge + PiPER arm + web console
+                     + Foxglove (mapping/teleop mode), wait until :${WEB_PORT} is ready
   status  Show session windows, web console port and log tails
   attach  Attach to tmux session ${SESSION} (Ctrl-b d to detach)
   stop    Stop the stack via scripts/ons2_a2_stop.sh (StopMove + cleanup)
 
 Options (start):
-  --arm        Also launch the PiPER arm bridge (--with-arm)
-  --real-odin  Use hardware Odin1 instead of the mock driver (--no-rgb)
+  --mock-odin  Use mock_odin_driver instead of the hardware Odin1 (no camera image)
+  --no-arm     Do not launch the PiPER arm bridge (launched by default, stays disabled)
+  --no-rgb     Disable Odin1 RGB/DTOF/cloudrender streams (no camera image)
+  --with-rgb   Enable them again; with neither flag the camera follows control_command.yaml
+  --dry-run    Print the arguments for scripts/ons2_a2.sh and exit; nothing is started
+  --arm, --real-odin
+               Accepted so older command lines keep working; both are the default now
   -h, --help   Show this help and exit
   Other options are passed through to scripts/ons2_a2.sh
 EOF
@@ -37,12 +45,14 @@ EOF
 log() { echo "[ons2_a2_web] $*"; }
 fail() { echo "[ons2_a2_web][FAIL] $*" >&2; exit 1; }
 
+dry_run=0
 for arg in "$@"; do
   case "${arg}" in
     -h|--help)
       usage
       exit 0
       ;;
+    --dry-run) dry_run=1 ;;
   esac
 done
 
@@ -58,6 +68,32 @@ case "${cmd}" in
     fail "unknown command: ${cmd}"
     ;;
 esac
+
+# Arguments for scripts/ons2_a2.sh. RGB/DTOF flags are passed through untouched.
+build_start_args() {
+  local args=(--mapping --with-web) with_arm=1
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --arm) with_arm=1 ;;  # the default; kept so older command lines keep working
+      --no-arm) with_arm=0 ;;
+      --real-odin|start|--dry-run) ;;  # the default / already handled
+      *) args+=("$1") ;;
+    esac
+    shift
+  done
+  if [[ "${with_arm}" -eq 1 ]]; then
+    args+=(--with-arm)
+  fi
+  printf '%s\n' "${args[@]}"
+}
+
+# Resolved before the container hop: works on the PC3 host and needs neither docker nor tmux.
+if [[ "${dry_run}" -eq 1 ]]; then
+  [[ "${cmd}" == "start" ]] || fail "--dry-run is only valid with 'start'"
+  mapfile -t dry_args < <(build_start_args "$@")
+  echo "bash scripts/ons2_a2.sh ${dry_args[*]}"
+  exit 0
+fi
 
 # PC3 host: no ROS/tmux here, re-execute inside the runtime container.
 if [[ ! -d "${CONTAINER_REPO}" ]]; then
@@ -110,16 +146,10 @@ cmd_start() {
     show_status
     return 0
   fi
-  local args=(--mapping --mock-odin --with-web)
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --arm) args+=(--with-arm) ;;
-      --real-odin) args=("${args[@]/--mock-odin/--no-rgb}") ;;
-      *) args+=("$1") ;;
-    esac
-    shift
-  done
+  local args
+  mapfile -t args < <(build_start_args "$@")
   mkdir -p "${LOG_DIR}"
+  log "launching: scripts/ons2_a2.sh ${args[*]}"
   bash "${REPO_ROOT}/scripts/ons2_a2.sh" "${args[@]}"
   log "waiting up to ${START_WAIT_SEC}s for the web console on :${WEB_PORT} ..."
   local t0=${SECONDS}
@@ -132,9 +162,10 @@ cmd_start() {
   done
   log "[OK] web console is up. Open:"
   print_urls
-  log "SAFETY: starting the stack does not move the robot (stand_on_start=false)."
+  log "SAFETY: starting the stack moves neither the robot (stand_on_start=false) nor the arm (auto_enable=false)."
   log "       Stand the robot up with the physical remote and clear the area before"
   log "       using manual takeover (W/A/S/D/Q/E). The physical remote always has priority."
+  log "       Clear the arm's workspace before enabling it from the web console."
 }
 
 cmd_attach() {

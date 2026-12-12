@@ -327,8 +327,10 @@ for req_stop in ("a2_cmd_vel_bridge", "a2_arm_bridge", "piper_single_ctrl"):
         errors.append(f"scripts/ons2_a2_stop.sh: missing cleanup target '{req_stop}'")
 
 # Verify the web console launcher delegates bring-up/teardown to the shared start/stop scripts
+# and launches the PiPER arm by default (hardware Odin1 by default is covered by the
+# --dry-run contract in stage 3)
 web_text = (repo_root / "scripts" / "ons2_a2_web.sh").read_text(encoding="utf-8")
-for req_web in ('"${REPO_ROOT}/scripts/ons2_a2.sh"', '"${REPO_ROOT}/scripts/ons2_a2_stop.sh"', "--with-web"):
+for req_web in ('"${REPO_ROOT}/scripts/ons2_a2.sh"', '"${REPO_ROOT}/scripts/ons2_a2_stop.sh"', "--with-web", "--with-arm"):
     if req_web not in web_text:
         errors.append(f"scripts/ons2_a2_web.sh: missing required delegation '{req_web}'")
 
@@ -432,6 +434,30 @@ check_scripts_and_yaml() {
   fi
 
   python3 - "${REPO_ROOT}" <<'PY'
+  # Default start must bring up the hardware Odin1 + PiPER arm + web console, and RGB flags
+  # must reach scripts/ons2_a2.sh untouched. docker/tmux are stubbed to prove --dry-run is side-effect free.
+  local tmp_stub_dir web_dry
+  tmp_stub_dir="$(mktemp -d)"
+  for stub in docker tmux; do
+    printf '#!/bin/sh\necho "%s must not be called by ons2_a2_web.sh --dry-run" >&2\nexit 99\n' "${stub}" > "${tmp_stub_dir}/${stub}"
+    chmod +x "${tmp_stub_dir}/${stub}"
+  done
+  web_dry_run() { PATH="${tmp_stub_dir}:${PATH}" A2_LOG_DIR="${tmp_help_dir}" "${REPO_ROOT}/scripts/ons2_a2_web.sh" "$@"; }
+  web_dry="$(web_dry_run start --dry-run)" || fail "ons2_a2_web.sh start --dry-run failed"
+  [[ "${web_dry}" == "bash scripts/ons2_a2.sh --mapping --with-web --with-arm" ]] \
+    || fail "ons2_a2_web.sh default must launch hardware Odin1 + arm + web console, got: ${web_dry}"
+  web_dry="$(web_dry_run start --mock-odin --no-arm --dry-run)" \
+    && [[ "${web_dry}" == "bash scripts/ons2_a2.sh --mapping --with-web --mock-odin" ]] \
+    || fail "ons2_a2_web.sh --mock-odin/--no-arm not passed through as expected, got: ${web_dry}"
+  web_dry="$(web_dry_run start --no-rgb --dry-run)" \
+    && [[ "${web_dry}" == "bash scripts/ons2_a2.sh --mapping --with-web --no-rgb --with-arm" ]] \
+    || fail "ons2_a2_web.sh must pass RGB flags through unchanged, got: ${web_dry}"
+  if [[ -e "${tmp_help_dir}" ]]; then
+    rm -rf "${tmp_help_dir}" "${tmp_stub_dir}"
+    fail "ons2_a2_web.sh --dry-run must not create A2_LOG_DIR"
+  fi
+  rm -rf "${tmp_stub_dir}"
+
 from pathlib import Path
 import sys
 import yaml
