@@ -218,8 +218,8 @@
         #armCard .arm-jitem { display: flex; align-items: center; justify-content: space-between; gap: 4px; background: rgba(15,23,42,0.45); border: 1px solid rgba(148,163,184,0.16); border-radius: 6px; padding: 4px 6px; font-size: 12px; }
         #armCard .arm-jitem .arm-jval { font-family: monospace; color: #e2e8f0; min-width: 48px; text-align: right; }
         #armCard .arm-jitem button { padding: 3px 8px; min-width: 28px; font-size: 12px; }
-        #armCard .arm-jbtn { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-        #armCard .arm-jbtn.holding { background: #1d4ed8; border-color: #60a5fa; color: #fff; }
+        #armCard .arm-jbtn, #armCard .arm-xyz-btn { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+        #armCard .arm-jbtn.holding, #armCard .arm-xyz-btn.holding { background: #1d4ed8; border-color: #60a5fa; color: #fff; }
         #armCard .arm-btn-primary { background: #1d4ed8; border-color: #3b82f6; color: #fff; }
         #armCard .arm-btn-warn { background: #991b1b; border-color: #dc2626; color: #fff; }
         #armCard .arm-btn-stow { background: #0f766e; border-color: #14b8a6; color: #fff; }
@@ -272,6 +272,7 @@
           <button type="button" class="arm-xyz-btn" data-axis="dy" data-sign="-1">Y-</button>
           <button type="button" class="arm-xyz-btn" data-axis="dz" data-sign="-1">Z-</button>
         </div>
+        <div class="arm-note">短按走一个步长；按住持续运动，松开即停（通信中断约 0.3 秒后自动停）。</div>
       </div>
 
       <div class="arm-sec">
@@ -860,11 +861,20 @@
   }
   function handleArmErr(e) { setToast('armToast', '⚠️ 请求失败：' + e); }
 
-  // Press-and-hold joint jog: a short press sends one jog_joint step as before; holding the button
-  // repeats a jog_joint_hold keepalive instead and a2_arm_bridge keeps moving the joint until the
-  // keepalives stop (its own dead-man timeout covers a closed tab or a lost network).
-  var JOINT_HOLD_DELAY_MS = 250, JOINT_HOLD_KEEPALIVE_MS = 100, JOINT_HOLD_SETTLE_MS = 1000;
-  var jointHold = null, jointHoldPressId = 0;
+  // Press-and-hold jog: a short press sends one jog step as before; holding the button repeats a
+  // jog_joint_hold / jog_xyz_hold keepalive instead and a2_arm_bridge keeps moving until the keepalives
+  // stop (its own dead-man timeout covers a closed tab or a lost network).
+  var ARM_HOLD_DELAY_MS = 250, ARM_HOLD_KEEPALIVE_MS = 100, ARM_HOLD_SETTLE_MS = 1000;
+  var ARM_XYZ_AXIS = { dx: 0, dy: 1, dz: 2 };
+  var armHold = null, armHoldPressId = 0;  // one held button per tab, whichever kind it is
+
+  function armXyzJog(btn) {
+    var step = parseFloat($('armXyzStep').value || '0.01');
+    var sign = parseFloat(btn.getAttribute('data-sign') || '1');
+    var payload = { action: 'jog_xyz', dx: 0.0, dy: 0.0, dz: 0.0 };
+    payload[btn.getAttribute('data-axis')] = step * sign;
+    post('/api/arm/command', payload).then(handleArmResp).catch(handleArmErr);
+  }
 
   function armJointJog(btn) {
     var idx = parseInt(btn.getAttribute('data-j'), 10);
@@ -874,49 +884,80 @@
       .then(handleArmResp).catch(handleArmErr);
   }
 
-  function armJointHoldStart(btn) {
-    if (jointHold || btn.disabled) return;  // one joint at a time
-    jointHoldPressId = Math.max(Date.now(), jointHoldPressId + 1);  // the bridge drops keepalives of a released press
-    jointHold = { btn: btn, joint: parseInt(btn.getAttribute('data-j'), 10), dir: parseFloat(btn.getAttribute('data-sign') || '1'),
-      pressId: jointHoldPressId, long: false, started: 0, delay: 0, keepalive: 0 };
-    jointHold.delay = setTimeout(function () {
-      var h = jointHold;
-      if (!h) return;
+  function armHoldRequest(h, hold) {
+    var payload = { action: h.action, dir: h.dir, hold: hold, press_id: h.pressId };
+    payload[h.key] = h.index;
+    return payload;
+  }
+
+  function armHoldStart(btn, kind) {
+    if (armHold || btn.disabled) return;  // one button at a time
+    armHoldPressId = Math.max(Date.now(), armHoldPressId + 1);  // the bridge drops keepalives of a released press
+    var h = { btn: btn, kind: kind, dir: parseFloat(btn.getAttribute('data-sign') || '1'), pressId: armHoldPressId,
+      long: false, started: 0, delay: 0, keepalive: 0 };
+    if (kind === 'joint') {
+      h.action = 'jog_joint_hold'; h.key = 'joint'; h.index = parseInt(btn.getAttribute('data-j'), 10);
+    } else {
+      h.action = 'jog_xyz_hold'; h.key = 'axis'; h.index = ARM_XYZ_AXIS[btn.getAttribute('data-axis')];
+    }
+    armHold = h;
+    h.delay = setTimeout(function () {
+      if (armHold !== h) return;  // a late timer of an earlier press
       h.long = true;
       h.started = Date.now();
       h.btn.classList.add('holding');
       var keepalive = function () {
-        if (jointHold !== h) return;  // a late timer of an earlier press
-        post('/api/arm/command', { action: 'jog_joint_hold', joint: h.joint, dir: h.dir, hold: true, press_id: h.pressId })
+        if (armHold !== h) return;
+        post('/api/arm/command', armHoldRequest(h, true))
           .then(function (r) {
-            if (r && r.ok === false && jointHold === h) {
+            if (r && r.ok === false && armHold === h) {
               setToast('armToast', '⚠️ ' + r.message);
-              armJointHoldEnd(h.btn, false);
+              armHoldEnd(h.btn, false);
             }
           });
       };
       keepalive();
-      jointHold.keepalive = setInterval(keepalive, JOINT_HOLD_KEEPALIVE_MS);
-    }, JOINT_HOLD_DELAY_MS);
+      h.keepalive = setInterval(keepalive, ARM_HOLD_KEEPALIVE_MS);
+    }, ARM_HOLD_DELAY_MS);
   }
 
-  function armJointHoldEnd(btn, sendStep) {
-    var h = jointHold;
-    if (!h || (btn && h.btn !== btn)) return;  // e.g. another joint's button being released
-    jointHold = null;
+  function armHoldEnd(btn, sendStep) {
+    var h = armHold;
+    if (!h || (btn && h.btn !== btn)) return;  // e.g. another button being released
+    armHold = null;
     clearTimeout(h.delay);
     clearInterval(h.keepalive);
     h.btn.classList.remove('holding');
     if (h.long) {
       // Quiet ack: the bridge's own outcome (stopped, timeout, limit) is the message worth reading
-      post('/api/arm/command', { action: 'jog_joint_hold', joint: h.joint, dir: h.dir, hold: false, press_id: h.pressId })
+      post('/api/arm/command', armHoldRequest(h, false))
         .then(function (r) {
           if (r && r.ok === false) setToast('armToast', '⚠️ ' + r.message);
           refresh();
         }).catch(handleArmErr);
     } else if (sendStep) {
-      armJointJog(h.btn);
+      if (h.kind === 'joint') armJointJog(h.btn); else armXyzJog(h.btn);
     }
+  }
+
+  function armHoldButton(btn, kind) {
+    btn.addEventListener('pointerdown', function (ev) {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      armHoldStart(btn, kind);
+    });
+    btn.addEventListener('pointerup', function () { armHoldEnd(btn, true); });
+    btn.addEventListener('pointercancel', function () { armHoldEnd(btn, false); });
+    btn.addEventListener('pointerleave', function () { armHoldEnd(btn, false); });
+    btn.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });  // no menu on a long press
+    btn.addEventListener('keydown', function (ev) {
+      if (ev.key !== ' ' && ev.key !== 'Enter') return;
+      ev.preventDefault();  // no synthetic click: key auto-repeat must not stack up jog steps
+      if (!ev.repeat) armHoldStart(btn, kind);
+    });
+    btn.addEventListener('keyup', function (ev) {
+      if (ev.key === ' ' || ev.key === 'Enter') armHoldEnd(btn, true);
+    });
   }
 
   (function initArmControls() {
@@ -944,7 +985,7 @@
       post('/api/arm/enable', { enable: false }).then(handleArmResp).catch(handleArmErr);
     };
     $('armBtnStop').onclick = function () {
-      armJointHoldEnd(null, false);  // keepalives of a held button must not restart the motion after a pause
+      armHoldEnd(null, false);  // keepalives of a held button must not restart the motion after a pause
       post('/api/arm/stop', {}).then(handleArmResp).catch(handleArmErr);
     };
     $('armBtnGripOpen').onclick = function () {
@@ -953,40 +994,13 @@
     $('armBtnGripClose').onclick = function () {
       post('/api/arm/command', { action: 'gripper', mode: 'close' }).then(handleArmResp).catch(handleArmErr);
     };
-    document.querySelectorAll('.arm-xyz-btn').forEach(function (btn) {
-      btn.onclick = function () {
-        var step = parseFloat($('armXyzStep').value || '0.01');
-        var sign = parseFloat(btn.getAttribute('data-sign') || '1');
-        var axis = btn.getAttribute('data-axis');
-        var payload = { action: 'jog_xyz', dx: 0.0, dy: 0.0, dz: 0.0 };
-        payload[axis] = step * sign;
-        post('/api/arm/command', payload).then(handleArmResp).catch(handleArmErr);
-      };
-    });
-    document.querySelectorAll('.arm-jbtn').forEach(function (btn) {
-      btn.addEventListener('pointerdown', function (ev) {
-        if (ev.button !== 0) return;
-        ev.preventDefault();
-        armJointHoldStart(btn);
-      });
-      btn.addEventListener('pointerup', function () { armJointHoldEnd(btn, true); });
-      btn.addEventListener('pointercancel', function () { armJointHoldEnd(btn, false); });
-      btn.addEventListener('pointerleave', function () { armJointHoldEnd(btn, false); });
-      btn.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });  // no menu on a long press
-      btn.addEventListener('keydown', function (ev) {
-        if (ev.key !== ' ' && ev.key !== 'Enter') return;
-        ev.preventDefault();  // no synthetic click: key auto-repeat must not stack up jog steps
-        if (!ev.repeat) armJointHoldStart(btn);
-      });
-      btn.addEventListener('keyup', function (ev) {
-        if (ev.key === ' ' || ev.key === 'Enter') armJointHoldEnd(btn, true);
-      });
-    });
+    document.querySelectorAll('.arm-xyz-btn').forEach(function (btn) { armHoldButton(btn, 'xyz'); });
+    document.querySelectorAll('.arm-jbtn').forEach(function (btn) { armHoldButton(btn, 'joint'); });
     ['blur', 'pagehide'].forEach(function (name) {
-      window.addEventListener(name, function () { armJointHoldEnd(null, false); });
+      window.addEventListener(name, function () { armHoldEnd(null, false); });
     });
     document.addEventListener('visibilitychange', function () {
-      if (document.hidden) armJointHoldEnd(null, false);
+      if (document.hidden) armHoldEnd(null, false);
     });
   })();
 
@@ -1141,13 +1155,14 @@
 
     var canEnable = online && conn && !estop;
     var canMotion = online && conn && enabled && !estop;
-    // The arm stopped being controllable, or the bridge ended the hold by itself (joint limit, blocked joint)
-    if (jointHold && jointHold.long) {
-      var endedByBridge = Date.now() - jointHold.started > JOINT_HOLD_SETTLE_MS && !arm.jog_joint_hold;
+    // The arm stopped being controllable, or the bridge ended the hold by itself (limit, blocked joint)
+    if (armHold && armHold.long) {
+      var stillHeld = armHold.kind === 'joint' ? arm.jog_joint_hold : arm.jog_xyz_hold;
+      var endedByBridge = Date.now() - armHold.started > ARM_HOLD_SETTLE_MS && !stillHeld;
       if (!canMotion || endedByBridge) {
         // Failures get their toast from the last_ok check below; a hold that simply ended still deserves its reason
         if (endedByBridge && arm.last_ok !== false && arm.last_message) setToast('armToast', arm.last_message);
-        armJointHoldEnd(null, false);
+        armHoldEnd(null, false);
       }
     }
     $('armBtnEnable').disabled = !canEnable || enabled;

@@ -109,7 +109,9 @@ class ArmController:
         if not isinstance(req, dict):
             return {"ok": False, "message": "无效请求体"}
         action = str(req.get("action", "")).strip().lower()
-        if action not in ("preset", "save_preset", "jog_xyz", "jog_joint", "jog_joint_hold", "gripper", "stop", "clear_estop"):
+        if action not in (
+            "preset", "save_preset", "jog_xyz", "jog_joint", "jog_joint_hold", "jog_xyz_hold", "gripper", "stop", "clear_estop"
+        ):
             return {"ok": False, "message": f"不支持的机械臂命令: {action}"}
 
         if action == "stop":
@@ -119,7 +121,7 @@ class ArmController:
         if not status["online"]:
             return {"ok": False, "message": "机械臂控制桥接未在线（启动时请附加 --with-arm）", "arm": status}
         # Releasing a press-and-hold jog must reach the bridge even while the arm is disabled or estop-locked
-        releasing = action == "jog_joint_hold" and not bool(req.get("hold", False))
+        releasing = action in ("jog_joint_hold", "jog_xyz_hold") and not bool(req.get("hold", False))
         if not releasing:
             if not status.get("connected"):
                 return {"ok": False, "message": "PiPER CAN 未连接或机械臂未上电", "arm": status}

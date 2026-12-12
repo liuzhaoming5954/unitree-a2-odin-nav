@@ -76,7 +76,8 @@ class ArmConfig:
     max_xyz_step_m: float = 0.05
     max_joint_step_rad: float = 0.25
     jog_hold_timeout_sec: float = 0.3  # press-and-hold jog stops when no keepalive arrives for this long
-    jog_hold_max_tracking_error_rad: float = 0.10  # ... or once the arm stops following its command by this much
+    jog_hold_max_tracking_error_rad: float = 0.10  # ... or once a held joint trails its command by this angle
+    jog_hold_max_tracking_error_m: float = 0.05  # ... likewise for the end pose of a held XYZ jog, in meters
     joint_limits_min_rad: Tuple[float, ...] = DEFAULT_JOINT_MIN_RAD
     joint_limits_max_rad: Tuple[float, ...] = DEFAULT_JOINT_MAX_RAD
     gripper_min_m: float = 0.0
@@ -129,9 +130,9 @@ class ArmControllerCore:
         self._gripper_cmd: float = self.feedback_gripper
         self._gripper_target: float = self.feedback_gripper
 
-        # Press-and-hold jog: {"joint", "dir", "speed", "press_id", "left"} while held, else None
+        # Press-and-hold jog while held: {"kind": "joint"|"xyz", "index", "dir", "speed", "press_id", "left"}
         self._hold: Optional[Dict[str, Any]] = None
-        self._hold_ended_id: Optional[int] = None  # newest press_id whose keepalives are to be ignored
+        self._hold_ended: Dict[str, int] = {}  # per kind: newest press_id whose keepalives are to be ignored
 
         self.last_cmd_id: str = ""
         self.last_ok: bool = True
@@ -255,31 +256,38 @@ class ArmControllerCore:
         return out, hit
 
     def _handle_jog_hold(self, cmd: Dict[str, Any], now: float, finish) -> Dict[str, Any]:
-        """Press-and-hold jog: {"action": "jog_joint_hold", "joint", "dir", "hold"[, "speed_rad_s"][, "press_id"]}.
+        """Press-and-hold jog: one joint (``jog_joint_hold``) or the end pose along one axis (``jog_xyz_hold``).
+
+        Request: {"joint" | "axis", "dir", "hold"[, "speed_rad_s" | "speed_m_s"][, "press_id"]}.
 
         ``hold: true`` starts a hold or refreshes its dead-man timer (the web console repeats it while the
-        button is pressed); ``hold: false`` ends it. The bridge advances the joint itself, so motion never
+        button is pressed); ``hold: false`` ends it. The bridge advances the motion itself, so it never
         depends on how fast commands arrive, and it stops by itself once they stop. ``press_id`` orders the
-        two: a keepalive of a press that is already over is ignored even if it arrives late. A press is over once
-        it was released or once the bridge ended it for a physical reason (joint limit, blocked joint).
+        two: a keepalive of a press that is already over is ignored even if it arrives late. A press is over
+        once it was released or once the bridge ended it for a physical reason (joint limit, blocked joint,
+        workspace edge, end pose that stopped following).
         """
-        req, err = self._hold_request(cmd)
+        kind = "xyz" if str(cmd.get("action", "")).strip().lower() == "jog_xyz_hold" else "joint"
+        req, err = self._hold_request(cmd, kind)
         if err:
             return finish(False, err)
-        joint, direction, press_id = req["joint"], req["dir"], req["press_id"]
+        index, direction, press_id = req["index"], req["dir"], req["press_id"]
 
         if not req["on"]:
             # Release must get through even while the arm is disabled or estop-locked
             active = self._hold
-            self._mark_press_ended(press_id)
-            if active is None or (
-                press_id is not None and active["press_id"] is not None and press_id < active["press_id"]
+            self._mark_press_ended(kind, press_id)
+            if (
+                active is None
+                or active["kind"] != kind
+                or (press_id is not None and active["press_id"] is not None and press_id < active["press_id"])
             ):
                 return finish(True, "当前没有需要停止的按住点动")
             self._hold = None
-            return finish(True, f"J{active['joint'] + 1} 按住点动已停止")
+            return finish(True, f"{self._hold_label(active)} 按住点动已停止")
 
-        if press_id is not None and self._hold_ended_id is not None and press_id <= self._hold_ended_id:
+        ended = self._hold_ended.get(kind)
+        if press_id is not None and ended is not None and press_id <= ended:
             # Not recorded: "why did this hold end" (joint limit, blocked joint) must stay on screen
             return finish(True, "该次按住已结束，忽略后续保活", record=False)
 
@@ -288,49 +296,57 @@ class ArmControllerCore:
             if self._hold is not None:
                 self.seed_targets_from_feedback()  # cannot continue: park the command where the arm is
             return finish(False, err)
-        if not self._has_joint_feedback:
-            return finish(False, "尚未收到机械臂关节角反馈")
+        if not (self._has_joint_feedback if kind == "joint" else self._has_pose_feedback):
+            return finish(False, "尚未收到机械臂关节角反馈" if kind == "joint" else "尚未收到末端位姿反馈")
         active = self._hold
-        if active is not None and (active["joint"] != joint or active["dir"] != direction):
-            return finish(False, f"已有 J{active['joint'] + 1} 在按住点动，请先松开")
+        if active is not None and (active["kind"] != kind or active["index"] != index or active["dir"] != direction):
+            return finish(False, f"已有 {self._hold_label(active)} 在按住点动，请先松开")
 
         speed = req["speed"]  # absent: the configured maximum for a new hold, unchanged for a keepalive
         if active is None:
             # Takes over from any other motion and starts from where the arm actually is
             self.seed_targets_from_feedback()
-            speed = self.config.max_joint_speed_rad_s if speed is None else speed
-            self._hold = {"joint": joint, "dir": direction, "speed": speed, "press_id": press_id, "left": 0.0}
-            self._active_mode = "joint"
+            if speed is None:
+                speed = self.config.max_joint_speed_rad_s if kind == "joint" else self.config.max_xyz_speed_m_s
+            self._hold = {"kind": kind, "index": index, "dir": direction, "speed": speed, "press_id": press_id, "left": 0.0}
+            self._active_mode = "joint" if kind == "joint" else "pose"
         else:
             if speed is not None:
                 active["speed"] = speed
             active["press_id"] = press_id
         self._hold["left"] = self.config.jog_hold_timeout_sec
-        return finish(True, f"J{joint + 1} 按住点动中（{'+' if direction > 0 else '-'}）")
+        return finish(True, f"{self._hold_label(self._hold)} 按住点动中（{'+' if direction > 0 else '-'}）")
 
-    def _hold_request(self, cmd: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-        """Validate a jog_joint_hold request into {"joint", "dir", "on", "speed", "press_id"}, or an error."""
+    def _hold_request(self, cmd: Dict[str, Any], kind: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        """Validate a hold request into {"index", "dir", "on", "speed", "press_id"}, or an error."""
+        joint = kind == "joint"
         try:
-            joint = int(cmd.get("joint"))
+            index = int(cmd.get("joint" if joint else "axis"))
             direction = int(cmd.get("dir"))
             press_id = cmd.get("press_id")
             press_id = None if press_id is None else int(press_id)
-            speed = cmd.get("speed_rad_s")
+            speed = cmd.get("speed_rad_s" if joint else "speed_m_s")
             speed = None if speed is None else float(speed)
         except (TypeError, ValueError):
             return None, "无效按住点动参数"
-        if joint < 0 or joint >= 6 or direction not in (-1, 1):
-            return None, f"关节索引或方向越界: joint={joint}, dir={direction}"
+        if index < 0 or index >= (6 if joint else 3) or direction not in (-1, 1):
+            if joint:
+                return None, f"关节索引或方向越界: joint={index}, dir={direction}"
+            return None, f"坐标轴索引或方向越界: axis={index}, dir={direction}"
         if speed is not None and (not math.isfinite(speed) or speed <= 0.0):
             return None, "无效按住点动速度"
         if speed is not None:
-            speed = min(speed, self.config.max_joint_speed_rad_s)
-        return {"joint": joint, "dir": direction, "on": bool(cmd.get("hold")), "speed": speed, "press_id": press_id}, None
+            speed = min(speed, self.config.max_joint_speed_rad_s if joint else self.config.max_xyz_speed_m_s)
+        return {"index": index, "dir": direction, "on": bool(cmd.get("hold")), "speed": speed, "press_id": press_id}, None
 
-    def _mark_press_ended(self, press_id: Optional[int]) -> None:
+    @staticmethod
+    def _hold_label(hold: Dict[str, Any]) -> str:
+        return f"J{hold['index'] + 1}" if hold["kind"] == "joint" else f"末端{'XYZ'[hold['index']]}"
+
+    def _mark_press_ended(self, kind: str, press_id: Optional[int]) -> None:
         """Keepalives of this press are ignored from now on (also when it ends without an active hold)."""
         if press_id is not None:
-            self._hold_ended_id = press_id if self._hold_ended_id is None else max(self._hold_ended_id, press_id)
+            self._hold_ended[kind] = max(self._hold_ended.get(kind, press_id), press_id)
 
     def _end_hold(self, message: str, ok: bool = True, press_id: Optional[int] = None) -> None:
         """Drop the press-and-hold jog; the arm keeps the last commanded position.
@@ -338,7 +354,8 @@ class ArmControllerCore:
         Without ``press_id`` the hold may resume with its next keepalive (after a keepalive timeout);
         with it the press is over for good, so a button that is still held cannot restart it.
         """
-        self._mark_press_ended(press_id)
+        if self._hold is not None:
+            self._mark_press_ended(self._hold["kind"], press_id)
         self._hold = None
         self.last_ok = ok
         self.last_message = message
@@ -352,13 +369,19 @@ class ArmControllerCore:
         self.feedback_pose[2] = round(0.18 - 0.14 * math.sin(self.feedback_joints[2]), 4)
 
     def _tick_hold(self, dt: float) -> None:
-        """Advance the held joint by one control step; ends the hold on timeout, joint limit or tracking error."""
+        """Advance the held jog by one control step; ends the hold on timeout, limit or tracking error."""
         hold = self._hold
         hold["left"] -= dt
         if hold["left"] < -1e-9:
             self._end_hold("按住点动保活超时，已自动停止（请检查网络或刷新页面）", ok=False)
             return
-        joint = hold["joint"]
+        if hold["kind"] == "joint":
+            self._tick_hold_joint(hold, dt)
+        else:
+            self._tick_hold_xyz(hold, dt)
+
+    def _tick_hold_joint(self, hold: Dict[str, Any], dt: float) -> None:
+        joint = hold["index"]
         candidate = list(self._joint_cmd)
         candidate[joint] += hold["dir"] * hold["speed"] * dt
         command, limit_hit = self.clamp_joints(candidate)
@@ -373,6 +396,39 @@ class ArmControllerCore:
             self._sync_sim_feedback()
         if limit_hit:
             self._end_hold(f"J{joint + 1} 已到达限位，按住点动结束", press_id=hold["press_id"])
+
+    def _tick_hold_xyz(self, hold: Dict[str, Any], dt: float) -> None:
+        axis = hold["index"]
+        name = self._hold_label(hold)
+        previous = self._pose_cmd[axis]
+        # Only the edge ahead limits the motion: from outside the box the end effector may come back in,
+        # and the axes that are not being jogged stay where they are instead of being pulled onto the box
+        if hold["dir"] > 0:
+            edge = self.config.workspace_max_xyz_m[axis]
+            step = min(previous + hold["speed"] * dt, edge)
+        else:
+            edge = self.config.workspace_min_xyz_m[axis]
+            step = max(previous - hold["speed"] * dt, edge)
+        if not math.isfinite(step):
+            self._end_hold(f"{name} 位置反馈无效，已停止按住点动", ok=False, press_id=hold["press_id"])
+            self.seed_targets_from_feedback()
+            return
+        if hold["dir"] * (step - previous) <= 0.0:
+            # Already at (or beyond) the edge: nothing left to gain, and no jump back onto it
+            self._end_hold(f"{name} 已到达工作空间边界，按住点动结束", press_id=hold["press_id"])
+            return
+        if abs(self.feedback_pose[axis] - step) > self.config.jog_hold_max_tracking_error_m:
+            # The end pose stopped following (blocked, stalled or unreachable): return to where it is
+            self._end_hold(f"{name} 跟随偏差过大，已停止按住点动（请检查是否受阻）", ok=False, press_id=hold["press_id"])
+            self.seed_targets_from_feedback()
+            return
+        self._pose_cmd[axis] = step
+        self._pose_target = list(self._pose_cmd)
+        if self.config.simulation_mode:
+            self.feedback_pose = list(self._pose_cmd)
+            self.feedback_gripper = self._gripper_cmd
+        if step == edge:
+            self._end_hold(f"{name} 已到达工作空间边界，按住点动结束", press_id=hold["press_id"])
 
     def handle_command(self, cmd: Dict[str, Any], now: float) -> Dict[str, Any]:
         """Validate and queue a web/API arm command."""
@@ -397,7 +453,7 @@ class ArmControllerCore:
             self.seed_targets_from_feedback()
             return finish(True, "已解除机械臂运动锁定")
 
-        if action == "jog_joint_hold":
+        if action in ("jog_joint_hold", "jog_xyz_hold"):
             return self._handle_jog_hold(cmd, now, finish)
 
         err = self._check_ready_for_motion(now)
@@ -550,10 +606,13 @@ class ArmControllerCore:
         else:
             self._gripper_cmd += math.copysign(max_g, dg)
 
-        if self._hold is not None:
+        hold = self._hold
+        if hold is not None:
             self._tick_hold(dt)
             if self._hold is not None:
-                return ("joint", list(self._joint_cmd), self._gripper_cmd)
+                if hold["kind"] == "joint":
+                    return ("joint", list(self._joint_cmd), self._gripper_cmd)
+                return ("pose", list(self._pose_cmd), self._gripper_cmd)
 
         if self._active_mode == "joint":
             max_j = self.config.max_joint_speed_rad_s * dt
@@ -596,12 +655,14 @@ class ArmControllerCore:
 
     def to_dict(self, now: float) -> Dict[str, Any]:
         connected = self.is_connected(now)
+        hold = self._hold
         return {
             "online": True,
             "connected": connected,
             "enabled": self.enabled,
             "busy": self._active_mode is not None,
-            "jog_joint_hold": {"joint": self._hold["joint"], "dir": self._hold["dir"]} if self._hold else None,
+            "jog_joint_hold": {"joint": hold["index"], "dir": hold["dir"]} if hold and hold["kind"] == "joint" else None,
+            "jog_xyz_hold": {"axis": hold["index"], "dir": hold["dir"]} if hold and hold["kind"] == "xyz" else None,
             "estop_locked": self.estop_locked or self._external_estop,
             "simulation_mode": self.config.simulation_mode,
             "can_port": self.config.can_port,

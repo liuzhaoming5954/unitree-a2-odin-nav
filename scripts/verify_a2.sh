@@ -205,6 +205,7 @@ check_static_redlines() {
   log "=== [2/5] Scanning A2 files for AGENTS.md redlines ==="
   python3 - "${REPO_ROOT}" <<'PY'
 from pathlib import Path
+import ast
 import re
 import sys
 import yaml
@@ -350,19 +351,42 @@ for req_marker in ("设为当前姿态", "save_preset"):
     if req_marker not in arm_html_text:
         errors.append(f"web_console/static/index.html: missing arm preset teach control '{req_marker}'")
 
-# Verify the press-and-hold joint jog path: bridge action with its dead-man timeout and the
-# web console keepalive control (the behaviour itself is covered by test_arm_jog_hold.py)
+# Verify the press-and-hold jog path (joint and end-pose XYZ): bridge actions with their dead-man
+# timeout and the web console keepalive controls (the behaviour itself is covered by
+# test_arm_jog_hold.py and test_arm_xyz_hold.py)
 arm_logic_text = (repo_root / "ros2_ws" / "src" / "a2_arm_bridge" / "a2_arm_bridge" / "arm_logic.py").read_text(encoding="utf-8")
 arm_params_text = (repo_root / "ros2_ws" / "src" / "a2_arm_bridge" / "config" / "arm_params.yaml").read_text(encoding="utf-8")
-if '"jog_joint_hold"' not in arm_logic_text:
-    errors.append("ros2_ws/src/a2_arm_bridge/a2_arm_bridge/arm_logic.py: missing 'jog_joint_hold' arm action")
-for req_hold_param in ("jog_hold_timeout_sec", "jog_hold_max_tracking_error_rad"):
+for req_action in ("jog_joint_hold", "jog_xyz_hold"):
+    if f'"{req_action}"' not in arm_logic_text:
+        errors.append(f"ros2_ws/src/a2_arm_bridge/a2_arm_bridge/arm_logic.py: missing '{req_action}' arm action")
+    if f'"{req_action}"' not in arm_web_text:
+        errors.append(f"web_console/arm.py: missing '{req_action}' arm command")
+for req_hold_param in ("jog_hold_timeout_sec", "jog_hold_max_tracking_error_rad", "jog_hold_max_tracking_error_m"):
     if req_hold_param not in arm_logic_text or req_hold_param not in arm_params_text:
         errors.append(f"a2_arm_bridge: missing {req_hold_param} (press-and-hold jog safeguard)")
-if '"jog_joint_hold"' not in arm_web_text:
-    errors.append("web_console/arm.py: missing 'jog_joint_hold' arm command")
-if "jog_joint_hold" not in arm_html_text or "按住持续运动" not in arm_html_text:
-    errors.append("web_console/static/index.html: missing press-and-hold joint jog control")
+if "jog_joint_hold" not in arm_html_text or "jog_xyz_hold" not in arm_html_text or "按住持续运动" not in arm_html_text:
+    errors.append("web_console/static/index.html: missing press-and-hold jog control")
+
+# The PiPER driver receives one command per 50 Hz control step, so its per-command callbacks must not
+# log at INFO or above: that used to write ~17 lines per step (about 2.7 MB/min into arm.log while the
+# arm moved). Per-command details stay available through debug().
+piper_node_path = repo_root / "ros2_ws" / "src" / "piper" / "piper" / "piper_ctrl_single_node.py"
+for func in ast.walk(ast.parse(piper_node_path.read_text(encoding="utf-8"))):
+    if not isinstance(func, ast.FunctionDef) or func.name not in ("pos_callback", "joint_callback"):
+        continue
+    for node in ast.walk(func):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("info", "warn", "warning", "error", "fatal", "exception")
+            and isinstance(node.func.value, ast.Call)
+            and isinstance(node.func.value.func, ast.Attribute)
+            and node.func.value.func.attr == "get_logger"
+        ):
+            errors.append(
+                f"ros2_ws/src/piper/piper/piper_ctrl_single_node.py:{node.lineno}: "
+                f"{func.name}() logs at {node.func.attr} for every command (use debug)"
+            )
 
 # Verify deploy_to_a2.sh keeps mandatory field-asset rsync exclusions
 deploy_text = (repo_root / "scripts" / "deploy_to_a2.sh").read_text(encoding="utf-8")

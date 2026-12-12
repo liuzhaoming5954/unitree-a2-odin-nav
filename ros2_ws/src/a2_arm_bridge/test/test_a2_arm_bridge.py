@@ -233,6 +233,53 @@ def test_ros_node_hold_jog_runs_through_the_command_topic():
             rclpy.shutdown()
 
 
+def test_ros_node_xyz_hold_runs_through_the_command_topic():
+    import json
+    import rclpy
+    from geometry_msgs.msg import Pose
+    from std_msgs.msg import String
+
+    rclpy.init(args=["--ros-args", "-p", "jog_hold_timeout_sec:=0.1"])
+    node = None
+    try:
+        node = _sim_node_in_standstill("")
+        assert node.core.config.jog_hold_max_tracking_error_m == 0.05
+        node._on_end_pose(Pose())  # the end-pose subscription is where an XYZ hold starts from
+        start = list(node.core.feedback_pose)
+
+        def send(hold):
+            msg = String()
+            msg.data = json.dumps({"action": "jog_xyz_hold", "axis": 0, "dir": 1, "hold": hold, "press_id": 1})
+            node._on_command(msg)
+
+        send(True)
+        assert node.core.last_ok is True and node.core.to_dict(0.0)["jog_xyz_hold"] == {"axis": 0, "dir": 1}
+        for _ in range(3):
+            assert node.core.tick(0.02)[0] == "pose"
+        speed = node.core.config.max_xyz_speed_m_s
+        assert math.isclose(node.core.feedback_pose[0], start[0] + speed * 3 * 0.02, abs_tol=1e-6)
+        assert node.core.feedback_pose[1:] == start[1:]  # only X moves
+
+        emitted = []
+        node._emit_pose_cmd = lambda pose, gripper: emitted.append(list(pose))
+        node._on_control_timer()  # the control timer forwards the hold to /piper/pos_cmd
+        assert emitted == [node.core._pose_cmd]
+
+        # Without keepalives the dead-man timeout ends the hold by itself
+        for _ in range(10):
+            node.core.tick(0.02)
+        assert node.core.to_dict(0.0)["jog_xyz_hold"] is None
+        assert node.core.last_ok is False and "超时" in node.core.last_message
+
+        send(False)
+        assert node.core.last_ok is True
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
 def test_ros_node_teaches_preset_and_reloads_it(tmp_path):
     import rclpy
 
