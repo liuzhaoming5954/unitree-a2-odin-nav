@@ -127,6 +127,7 @@ ALLOWED_EXACT = {
     "scripts/ons2_a2.sh",
     "scripts/ons2_a2_stop.sh",
     "scripts/ons2_a2_web.sh",
+    "scripts/a2_map.sh",
     "scripts/deploy_to_a2.sh",
     "scripts/install_odin_udev.sh",
     "scripts/install_piper_can.sh",
@@ -225,6 +226,7 @@ scan_files = [
     repo_root / "scripts" / "ons2_a2.sh",
     repo_root / "scripts" / "ons2_a2_stop.sh",
     repo_root / "scripts" / "ons2_a2_web.sh",
+    repo_root / "scripts" / "a2_map.sh",
     repo_root / "scripts" / "deploy_to_a2.sh",
     repo_root / "scripts" / "install_odin_udev.sh",
     repo_root / "scripts" / "install_piper_can.sh",
@@ -442,6 +444,7 @@ check_scripts_and_yaml() {
     "${REPO_ROOT}/scripts/ons2_a2.sh"
     "${REPO_ROOT}/scripts/ons2_a2_stop.sh"
     "${REPO_ROOT}/scripts/ons2_a2_web.sh"
+    "${REPO_ROOT}/scripts/a2_map.sh"
     "${REPO_ROOT}/scripts/deploy_to_a2.sh"
     "${REPO_ROOT}/scripts/install_odin_udev.sh"
     "${REPO_ROOT}/scripts/install_piper_can.sh"
@@ -495,6 +498,70 @@ check_scripts_and_yaml() {
     fail "ons2_a2_web.sh --dry-run must not create A2_LOG_DIR"
   fi
   rm -rf "${tmp_stub_dir}"
+
+  # Verify a2_map.sh --help, --dry-run contracts (no ssh/rsync/docker), invalid flag guard, and offline convert smoke
+  local map_stub_dir map_out_dir map_dry
+  map_stub_dir="$(mktemp -d)"
+  map_out_dir="$(mktemp -d)"
+  rmdir "${map_out_dir}"
+  for stub in ssh rsync docker; do
+    printf '#!/bin/sh\necho "%s must not be called by a2_map.sh --dry-run" >&2\nexit 99\n' "${stub}" > "${map_stub_dir}/${stub}"
+    chmod +x "${map_stub_dir}/${stub}"
+  done
+  a2_map_run() { PATH="${map_stub_dir}:${PATH}" "${REPO_ROOT}/scripts/a2_map.sh" "$@"; }
+
+  a2_map_run --help >/dev/null || fail "a2_map.sh --help failed"
+  map_dry="$(a2_map_run run unitree@192.168.1.4 --name smoke_olx --out-dir "${map_out_dir}" --dry-run)" \
+    || fail "a2_map.sh run --dry-run failed"
+  grep -q "mode          : olx" <<< "${map_dry}" || fail "a2_map.sh default mode must be olx"
+  grep -q "recorddata=1" <<< "${map_dry}" || fail "a2_map.sh olx dry-run missing recorddata=1"
+  grep -q -- "--mapping --with-web --with-rgb" <<< "${map_dry}" || fail "a2_map.sh olx dry-run missing launch flags"
+
+  map_dry="$(a2_map_run start unitree@192.168.1.4 --mode online --no-rgb --name smoke_online --out-dir "${map_out_dir}" --dry-run)" \
+    || fail "a2_map.sh start --mode online --dry-run failed"
+  grep -q "mode          : online" <<< "${map_dry}" || fail "a2_map.sh online dry-run missing mode"
+  grep -q "pointcloud_saver" <<< "${map_dry}" || fail "a2_map.sh online dry-run missing pointcloud_saver"
+  grep -q -- "--lidar-height 0.0" <<< "${map_dry}" || fail "a2_map.sh online dry-run must default lidar-height=0.0"
+
+  if a2_map_run start unitree@192.168.1.4 --mode olx --no-rgb --dry-run >/dev/null 2>&1; then
+    rm -rf "${map_stub_dir}"
+    fail "a2_map.sh must reject --no-rgb with --mode olx"
+  fi
+  for subcmd in finish pull status; do
+    a2_map_run "${subcmd}" unitree@192.168.1.4 --name smoke_sub --out-dir "${map_out_dir}" --dry-run >/dev/null \
+      || fail "a2_map.sh ${subcmd} --dry-run failed"
+  done
+  if [[ -e "${map_out_dir}" ]]; then
+    rm -rf "${map_out_dir}" "${map_stub_dir}"
+    fail "a2_map.sh --dry-run must not create --out-dir"
+  fi
+
+  local map_conv_dir
+  map_conv_dir="$(mktemp -d)"
+  cat > "${map_conv_dir}/sample.pcd" <<'PCD'
+# .PCD v0.7
+VERSION 0.7
+FIELDS x y z
+SIZE 4 4 4
+TYPE F F F
+COUNT 1 1 1
+WIDTH 4
+HEIGHT 1
+VIEWPOINT 0 0 0 1 0 0 0
+POINTS 4
+DATA ascii
+0.0 0.0 0.55
+1.0 0.0 0.55
+1.0 1.0 0.55
+0.0 1.0 0.05
+PCD
+  printf 'BINMOCK' > "${map_conv_dir}/sample.bin"
+  a2_map_run convert --pcd "${map_conv_dir}/sample.pcd" --bin "${map_conv_dir}/sample.bin" \
+    --name demo_conv --out-dir "${map_conv_dir}/out" >/dev/null \
+    || fail "a2_map.sh convert offline smoke failed"
+  [[ -s "${map_conv_dir}/out/demo_conv.pgm" && -s "${map_conv_dir}/out/demo_conv.yaml" && -s "${map_conv_dir}/out/demo_conv.bin" ]] \
+    || fail "a2_map.sh convert did not produce expected demo_conv.{pgm,yaml,bin}"
+  rm -rf "${map_stub_dir}" "${map_conv_dir}"
 
   local ons2_help deploy_help
   ons2_help="$("${REPO_ROOT}/scripts/ons2_a2.sh" --help)"
