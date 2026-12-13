@@ -4,7 +4,7 @@
 **基础框架**：`ManifoldTechLtd/Odin-Nav-Stack2`（ONS2） + `unitreerobotics/unitree_sdk2` + `agilexrobotics/piper_ros`（`humble` 分支最小 vendoring + ROS 2 Jazzy 适配）  
 **应用场景**：1 km 地下综合管廊（含上下斜坡、窄通道、弱网环境）  
 **开发与部署模式**：本机（`x86_64`）开发与离线回放验证 → 部署至 A2 PC3（ARM64 8 核 Cortex‑A78AE，Jetson L4T `R36.5.0`）容器化全机载自主运行  
-**文档版本**：v1.12（新增 Web 控制台 PiPER 末端「按住连续点动」（`jog_xyz_hold`：工作空间边界与跟随偏差保护 `jog_hold_max_tracking_error_m`，与关节按住互斥），PiPER 驱动逐帧日志由 INFO 降为 DEBUG 及对应门禁；v1.11 新增 Web 控制台 PiPER 关节「按住连续点动」（`jog_joint_hold`：保活超时 `jog_hold_timeout_sec`、跟随偏差保护 `jog_hold_max_tracking_error_rad`、`press_id` 乱序保护）及对应门禁；v1.10 新增上位机一键启动器 `ons2_a2_web.sh`、PiPER 预设位示教与现场存储（`save_preset`、Launch 参数 `presets_file`、`robots/a2/arm_presets.yaml`）及对应门禁与部署排除规则；v1.9 新增松灵 PiPER 机械臂 PC3 `gs_usb.ko` CAN 驱动、`piper_msgs`/`piper`/`a2_arm_bridge` 桥接包、`web_console` 上位机机械臂控制面板与 HTTP API、`--with-arm`/`--with-can` 启停部署与 `verify_a2.sh` 校验同步）
+**文档版本**：v1.13（新增远程 ODIN1 建图与数据回传一键脚本 `scripts/a2_map.sh`：覆盖推荐的 `.olx` 离线录制/回传/XAI 后处理转换 `convert --push` 与备选的 ROS 2 机载 `online` 在线建图全闭环，并在 `verify_a2.sh` 增加 `--dry-run` 与离线 `convert` 门禁；v1.12 新增 Web 控制台 PiPER 末端「按住连续点动」（`jog_xyz_hold`：工作空间边界与跟随偏差保护 `jog_hold_max_tracking_error_m`，与关节按住互斥），PiPER 驱动逐帧日志由 INFO 降为 DEBUG 及对应门禁；v1.11 新增 Web 控制台 PiPER 关节「按住连续点动」（`jog_joint_hold`：保活超时 `jog_hold_timeout_sec`、跟随偏差保护 `jog_hold_max_tracking_error_rad`、`press_id` 乱序保护）及对应门禁；v1.10 新增上位机一键启动器 `ons2_a2_web.sh`、PiPER 预设位示教与现场存储（`save_preset`、Launch 参数 `presets_file`、`robots/a2/arm_presets.yaml`）及对应门禁与部署排除规则；v1.9 新增松灵 PiPER 机械臂 PC3 `gs_usb.ko` CAN 驱动、`piper_msgs`/`piper`/`a2_arm_bridge` 桥接包、`web_console` 上位机机械臂控制面板与 HTTP API、`--with-arm`/`--with-can` 启停部署与 `verify_a2.sh` 校验同步）
 
 ---
 
@@ -117,6 +117,7 @@ Odin-Nav-Stack2/
 │   ├── ons2_a2.sh                       # A2 整栈一键启动脚本（参考 ons2_sw01.sh，复用 ons2_lib.sh）
 │   ├── ons2_a2_stop.sh                  # A2 整栈停止脚本（参考 ons2_sw01_stop.sh）
 │   ├── ons2_a2_web.sh                   # 上位机一键启动器：默认真实 ODIN1 + 底盘桥 + PiPER 机械臂桥 + Web 控制台 + Foxglove（--dry-run 仅打印参数）
+│   ├── a2_map.sh                        # 远程工程师 ODIN1 一键建图与数据回传脚本（支持 olx 离线采集回传 / online 机载出图 / convert --push）
 │   ├── deploy_to_a2.sh                  # 本机一键 rsync 同步至 PC3（默认 unitree@192.168.1.4，支持 --build / --build-all）
 │   ├── install_odin_udev.sh             # PC3 宿主机安装 ODIN1 USB udev（权限/禁挂起）、usbfs_memory_mb 持久化与 5000M 校验脚本
 │   ├── install_piper_can.sh             # PC3 宿主机编译/加载 gs_usb.ko 并固化 99-piper-can.rules (can_piper @ 1 Mbps)
@@ -407,8 +408,21 @@ bridge:
   # B) PC3 无外网 / 离线批量复制（需先按下方 §7.1.1-B 导入源狗镜像 ons2-a2:jazzy-arm64）：
   # ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --setup-host --init-calib --build-all
   ```
-- **步骤 3：推送现场地图资产**：
+- **步骤 3：远程 ODIN1 建图采集、回传与推送现场地图资产**：
   ```bash
+  # 3A) 一键控制远端机器狗用 ODIN1 建图并回传原始 .olx 工程到本机 ../a2_maps/<MAP_NAME>/（推荐，供 XAI/MindCloud 后处理）
+  ./scripts/a2_map.sh unitree@<DOG_IP> --name <MAP_NAME>
+  # 若需分步操作（适合超长管廊防 SSH 断开）：
+  # ./scripts/a2_map.sh start unitree@<DOG_IP> --name <MAP_NAME>     # 远端配置 recorddata=1 并开启 Web(:18090)
+  # ./scripts/a2_map.sh finish unitree@<DOG_IP>                       # 优雅 SIGINT 落盘、恢复 recorddata=0 并回传
+  # ./scripts/a2_map.sh pull unitree@<DOG_IP> --name <MAP_NAME>       # 仅补拉或重传最新数据
+  # XAI (https://mindcloudx.ai/) 或 MindCloud Studio 下载 .pcd + .bin 后一键转栅格并推回机器狗：
+  # ./scripts/a2_map.sh convert --pcd <MAP_NAME>.pcd --bin <MAP_NAME>.bin --name <MAP_NAME> --target unitree@<DOG_IP> --push
+
+  # 3B) 备选（仅小型场景直出，无需 XAI/MindCloud）：机载在线积累点云 + /odin1/save_map 并回传 .bin/.pcd/.pgm/.yaml：
+  # ./scripts/a2_map.sh unitree@<DOG_IP> --mode online --name <MAP_NAME>
+
+  # 3C) 已有本机地图三件套时直接下发至目标 PC3：
   ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --skip-code --push-map <本地地图前缀> --map-name <MAP_NAME>
   ```
 - **步骤 4：上机启动控制服务与 Web 控制台（机械臂单测 / 底盘遥控 / 自主巡检）与安全停机**（默认 `stand_on_start: false`、`auto_enable: false`；涉及底盘运动前先用宇树物理遥控器让机器狗站立且保持周围净空）：
@@ -497,12 +511,15 @@ bridge:
    - 先确认 `ssh unitree@<DOG_IP> 'ip -br a | grep 192.168.123 && ping -c 2 -W 1 192.168.123.161'` 互通，并用物理遥控器使机器狗站立，周围留出净空；
    - 按步骤 4B 启动（无 ODIN1 用 `--mapping --mock-odin`，有 ODIN1 用 `--mapping --no-rgb`，并在 `ons2_a2` 会话内附加 `web` 窗口运行 `web_console` `:18090`），检查 `docker exec ons2_a2_runtime tail -n 20 ~/a2_logs/bridge.log` 确认无异常；
    - 浏览器访问 `http://<DOG_IP>:18090`（机械臂卡片呈离线禁用态，不干扰底盘），点击 **「开启人工接管」**，调小速度用 `W/S/A/D/Q/E` 点动确认前进/横移/转向方向与 `0.4 s` 看门狗停稳及物理遥控器优先权，测完执行 `bash scripts/ons2_a2_stop.sh`。
-4. **分发地图资产与复核单狗外参**：
-   - 从本机或已测绘资产向目标机器狗推送地图集（`.bin` -> `customer_file/`，`.yaml/.pgm` -> `ros2_ws/src/map_planner/maps/`；若使用 `--map-name` 改名，自动同步改写 `.yaml` 中 `image:` 字段）：
+4. **ODIN1 远程建图与数据回传（`scripts/a2_map.sh`）及地图分发**：
+   - 严格对应 `docs/map-tutorial/map-tutorial.zh-CN.md` 两条官方路线，远程工程师可在部署端笔记本运行 `./scripts/a2_map.sh` 全程远程操控（所有回传资产默认保存在仓库同级 `../a2_maps/<MAP_NAME>/`，避免污染 Git 工作树）：
+     - **`--mode olx`（默认，对应指南 §1B + §2 推荐）**：自动将 PC3 上 `control_command.yaml`（含 `install/` 非软链副本）置为 `custom_map_mode: 1`、`use_host_ros_time: 1`、`recorddata: 1` 并确保 `sendrgb` / `sendrgbcompressed` / `senddtof` / `sendodom` / `sendcloudslam` 开启，拉起 `ons2_a2.sh --mapping --with-web` 后等待 `[Enter]`；收尾时先对 `host_sdk_sample` 发 **`SIGINT`**（触发 `signal_handler` flush `.olx` 与写出 `image/cam_in_ex.txt`）再调用 `ons2_a2_stop.sh` 停机并自动将 **`recorddata` 恢复为 `0`**，随后 `rsync --partial` 回传本次新增 `ros2_ws/src/odin_ros_driver/recorddata/<ts>/` 目录（可选 `--archive` 打包 `.tar.gz`）。拿回数据在 XAI（`https://mindcloudx.ai/`）或 MindCloud Studio 生成 `.pcd` + `.bin` 后，运行 `./scripts/a2_map.sh convert --pcd ... --bin ... --name <NAME> --target unitree@<DOG_IP> --push` 自动转 2D 栅格并推回机器狗。
+     - **`--mode online`（备选，对应指南 §6 ROS 2）**：远端同时在 `pcd_saver` 窗口运行 `pointcloud_saver.launch.py`（`target_frame: 'odom'`）并调用 `/pointcloud_saver/{start_recording,stop_recording,save_map}` 与 `/odin1/save_map`，等待日志输出 `"Map transfer completed"`（最长 `130 s`）后用 `scripts/map_processing/pcd_to_pgm.py`（默认 `--lidar-height 0.0 --slice-below 0.30 --slice-above 0.60`，对齐 `robot.yaml`）在 PC3 落位 `<NAME>.{bin,pgm,yaml}` 并把四件套（含 `.pcd`）一并回传本机。
+   - 推送已有本地地图集（`.bin` -> `customer_file/`，`.yaml/.pgm` -> `ros2_ws/src/map_planner/maps/`；若使用 `--map-name` 改名，自动同步改写 `.yaml` 中 `image:` 字段）：
      ```bash
      ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --skip-code --push-map <LOCAL_MAP_PREFIX> [--map-name <NAME>]
      ```
-   - 若同型号不同机器狗的雷达安装外参或内网网卡名存在细微差异，直接修改远端 `robots/a2/robot_calibration.yaml` 即可（后续 `deploy_to_a2.sh` 会自动排除并永久保留各狗独占标定与地图资产，同时排除 `calib.yaml` 与 `control_command.yaml.orig`）。
+   - 若同型号不同机器狗的雷达安装外参或内网网卡名存在细微差异，直接修改远端 `robots/a2/robot_calibration.yaml` 即可（后续 `deploy_to_a2.sh` 会自动排除并永久保留各狗独占标定、地图资产、`recorddata/`、`map/`，同时排除 `calib.yaml` 与 `control_command.yaml.orig`）。
 
 #### 2. 日常本机开发、门禁校验与实机启动
 ```bash
