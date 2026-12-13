@@ -2,7 +2,7 @@
 
 本分支（`docs`）归档宇树 A2 项目的详细设计、工程规则与现场运维手册；运行代码位于默认分支 `feat/unitree-a2`（基线标签 `unitree-a2-v1.5`，已扩展集成松灵 PiPER / PiPER-X 六轴机械臂 CAN 控制、预设位示教与 Web 控制台）。
 
-- [code_artifact.md](./code_artifact.md)：系统架构、DDS 正交双栈隔离、PiPER 机械臂接口契约与多机部署设计文档（v1.12）
+- [code_artifact.md](./code_artifact.md)：系统架构、DDS 正交双栈隔离、PiPER 机械臂接口契约与多机部署设计文档（v1.13）
 - [AGENTS.md](./AGENTS.md)：仓库目录边界、双仓协同纪律、安全红线与门禁规范
 
 ---
@@ -116,8 +116,18 @@ git clone --depth 1 https://gitee.com/yangrui7520/unitree_sdk2.git unitree_sdk2
      ```
      不传 `--no-rgb` / `--with-rgb` 时相机开关沿用 `control_command.yaml`，画面用上位机 **「开启相机」** 按钮；未接 ODIN1 加 `--mock-odin`，不接机械臂加 `--no-arm`，需要降负载加 `--no-rgb`，其余参数透传给 `scripts/ons2_a2.sh`。启动不会让底盘站立、也不会使能机械臂；上位机操作同 3A/3B，此方式下示教的预设位写入 PC3 的 `robots/a2/arm_presets.yaml`，重启后保留。
 
-4. **分发地图、启动自主巡检与安全停机**：
+4. **远程 ODIN1 建图与数据回传（`scripts/a2_map.sh`）、地图分发、自主巡检与停机**：
    ```bash
+   # 4A) 推荐（指南 §1B+§2）：远程一键开启 ODIN1 离线录制 (.olx) 与 Web(:18090)，走完按 [Enter] 自动 SIGINT 落盘、复位 recorddata=0 并回传至 ../a2_maps/<MAP_NAME>/
+   ./scripts/a2_map.sh unitree@<DOG_IP> --name <MAP_NAME>
+   # 若需分步防断网：./scripts/a2_map.sh start unitree@<DOG_IP> --name <MAP_NAME> -> ./scripts/a2_map.sh finish unitree@<DOG_IP>
+   # 上传至 XAI (https://mindcloudx.ai/) 或 MindCloud Studio 导出 .pcd/.bin 后一键转栅格并推回 PC3：
+   ./scripts/a2_map.sh convert --pcd <下载的.pcd> --bin <下载的.bin> --name <MAP_NAME> --target unitree@<DOG_IP> --push
+
+   # 4B) 备选（指南 §6 ROS 2 机载直出）：直接生成 <MAP_NAME>.{bin,pcd,pgm,yaml} 并回传本机
+   # ./scripts/a2_map.sh unitree@<DOG_IP> --mode online --name <MAP_NAME>
+
+   # 4C) 已有本地三件套时直接下发至目标机器狗：
    ./scripts/deploy_to_a2.sh unitree@<DOG_IP> --skip-code --push-map <本地地图前缀> --map-name <MAP_NAME>
 
    # 启动自主巡检（关闭 RGB/DTOF 降载 + 开启 Web 控制台 http://<DOG_IP>:18090；接机械臂加 --with-arm）
@@ -132,7 +142,7 @@ git clone --depth 1 https://gitee.com/yangrui7520/unitree_sdk2.git unitree_sdk2
 ## 四、研发维护：门禁校验与双仓同步
 
 - **本机门禁 Harness**（在 `Odin-Nav-Stack2/` 下执行）：
-  `./scripts/verify_a2.sh`（覆盖仓库白名单、Gitee 防泄露、`init: true`、依赖钉死、现场排除保护、CLI 无副作用、双模式编译单测、`web_console` 单测及 `bringup`/`a2_arm` Launch 契约校验）。
+  `./scripts/verify_a2.sh`（覆盖仓库白名单、Gitee 防泄露、`init: true`、依赖钉死、现场排除保护、CLI 无副作用、`a2_map.sh --dry-run`/离线 `convert` 门禁、双模式编译单测、`web_console` 单测及 `bringup`/`a2_arm` Launch 契约校验）。
 - **双仓同步推送**（在工作区根目录执行 `./sync_a2_remotes.sh`）：
   - `./sync_a2_remotes.sh --status`：只读核对 `local` / `github` / `gitee` 提交差异与 Gitee 端新增提交；
   - `./sync_a2_remotes.sh`：先推 GitHub 纯净主干，再在临时 detached worktree 中将新增提交合并到 `gitee/feat/unitree-a2` 并同步双边 `docs` 分支；
